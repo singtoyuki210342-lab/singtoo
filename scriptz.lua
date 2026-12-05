@@ -143,6 +143,7 @@ local isWallbang = false
 local isFlyFollow = false
 local isHitboxExpand = false
 local autoSkipMode = "Off" -- "Off" | "Clear" | "Stack7"
+local skipLimitCfg = { enabled = true, maxMonsters = 100, min = 1, max = 9999, step = 10 }
 local isChainAll = false
 local isRapidFire = false
 local isInstantReload = false
@@ -748,6 +749,11 @@ local function tryAutoSkipWave(now)
 		return
 	end
 
+	local aliveCount = countAliveMonsters()
+	if skipLimitCfg.enabled and aliveCount > skipLimitCfg.maxMonsters then
+		return
+	end
+
 	if autoSkipMode == "Stack7" then
 		local laufend = tonumber(workspace:GetAttribute("RundeWellenLaufend")) or 0
 		if laufend >= 7 then return end
@@ -756,7 +762,6 @@ local function tryAutoSkipWave(now)
 		local gesamt = tonumber(workspace:GetAttribute("RundeGegnerGesamt")) or 0
 		local besiegt = tonumber(workspace:GetAttribute("RundeGegnerBesiegt")) or 0
 		local bossOffen = tonumber(workspace:GetAttribute("RundeBossOffen")) or 0
-		local aliveCount = countAliveMonsters()
 
 		local waveCleared = isPause
 			or (aliveCount == 0 and bossOffen <= 0 and gesamt > 0 and besiegt >= gesamt)
@@ -1375,6 +1380,24 @@ do
 		return l
 	end
 
+	local function makeInput(parent, text, x, y, w, h, bg, color, textSize)
+		local tb = Instance.new("TextBox")
+		tb.Text = text
+		tb.Position = UDim2.new(0, x, 0, y)
+		tb.Size = UDim2.new(0, w, 0, h)
+		tb.BackgroundColor3 = bg
+		tb.TextColor3 = color
+		tb.Font = Enum.Font.GothamBold
+		tb.TextSize = textSize or 10
+		tb.ClearTextOnFocus = false
+		tb.BorderSizePixel = 0
+		tb.Parent = parent
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = tb
+		return tb
+	end
+
 	-- แถวปุ่มลัดหลัก (แสดงทุกหน้า)
 	ui.flyToggleBtn = makeBtn(mainFrame, "✈️ บิน: ปิด [F]", 10, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
 	ui.shootToggleBtn = makeBtn(mainFrame, "🔫 ยิงออโต้: ปิด [G]", 141, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
@@ -1481,16 +1504,21 @@ do
 
 	-- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
 	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 256, 28, Color3.fromRGB(48, 52, 65), 11)
-	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 35, 256, 28, Color3.fromRGB(48, 52, 65), 11)
-	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 68, 256, 28, Color3.fromRGB(45, 165, 120), 11)
+	ui.skipLimitBtn = makeBtn(systemPage, "⛔ เกินมอนไม่ข้าม: เปิด", 10, 34, 142, 26, Color3.fromRGB(190, 95, 45), 10)
+	ui.minusSkipLimitBtn = makeBtn(systemPage, "-10", 156, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.skipLimitInput = makeInput(systemPage, "100", 193, 34, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+	ui.plusSkipLimitBtn = makeBtn(systemPage, "+10", 232, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 101, 170, 26, Color3.fromRGB(42, 74, 115), 10)
-	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 101, 80, 26, Color3.fromRGB(70, 48, 52), 10)
+	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 65, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 98, 256, 28, Color3.fromRGB(45, 165, 120), 11)
+
+	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 131, 170, 26, Color3.fromRGB(42, 74, 115), 10)
+	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 131, 80, 26, Color3.fromRGB(70, 48, 52), 10)
 
 	local sysInfoBox = Instance.new("TextLabel")
-	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• กด [F] = เปิด/ปิด บิน | กด [G] = เปิด/ปิด ยิงออโต้\n• ข้ามเวฟมี 3 แบบ: ปิด / หมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันเตะ Idle 20 นาที + บันทึก JSON อัตโนมัติ\n• กดปุ่มลอย 🕊️ เพื่อซ่อน/แสดงหน้าต่างเมนู"
-	sysInfoBox.Position = UDim2.new(0, 10, 0, 132)
-	sysInfoBox.Size = UDim2.new(0, 256, 0, 150)
+	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• [F] = บิน | [G] = ยิงออโต้ | ปุ่ม 🕊️ = ซ่อน/แสดงเมนู\n• เกินมอนไม่ข้าม: พิมพ์ตัวเลขในช่องหรือกด -10/+10\n• ข้ามเวฟมี 3 แบบ: ปิด / หลังหมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
+	sysInfoBox.Position = UDim2.new(0, 10, 0, 162)
+	sysInfoBox.Size = UDim2.new(0, 256, 0, 116)
 	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 	sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
 	sysInfoBox.Font = Enum.Font.Gotham
@@ -1538,6 +1566,8 @@ local function saveConfig(showFeedback)
 		isWallbang = isWallbang,
 		isNoclip = isNoclip,
 		autoSkipMode = autoSkipMode,
+		isSkipLimit = skipLimitCfg.enabled,
+		skipMonsterLimit = skipLimitCfg.maxMonsters,
 		isRapidFire = isRapidFire,
 		rapidMult = rapidMult,
 		isInstantReload = isInstantReload,
@@ -1789,6 +1819,24 @@ local function cycleAutoSkipMode()
 	else
 		setAutoSkipMode("Off")
 	end
+end
+
+local function setSkipLimitState(enabled)
+	skipLimitCfg.enabled = enabled
+	if skipLimitCfg.enabled then
+		ui.skipLimitBtn.BackgroundColor3 = Color3.fromRGB(190, 95, 45)
+		ui.skipLimitBtn.Text = "⛔ เกินมอนไม่ข้าม: เปิด"
+	else
+		ui.skipLimitBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.skipLimitBtn.Text = "⛔ เกินมอนไม่ข้าม: ปิด"
+	end
+	saveConfig()
+end
+
+local function setSkipMonsterLimit(val)
+	skipLimitCfg.maxMonsters = math.clamp(math.floor(val), skipLimitCfg.min, skipLimitCfg.max)
+	ui.skipLimitInput.Text = tostring(skipLimitCfg.maxMonsters)
+	saveConfig()
 end
 
 local function setFlyFollowState(enabled)
@@ -2069,6 +2117,8 @@ local function applyConfigTable(cfg)
 			updatePriorityUi()
 		end
 		if type(cfg.autoSkipMode) == "string" then setAutoSkipMode(cfg.autoSkipMode) end
+		if type(cfg.isSkipLimit) == "boolean" then setSkipLimitState(cfg.isSkipLimit) end
+		if type(cfg.skipMonsterLimit) == "number" then setSkipMonsterLimit(cfg.skipMonsterLimit) end
 		if type(cfg.isNoclip) == "boolean" then isNoclip = cfg.isNoclip; updateNoclipUi() end
 		if type(cfg.isWallbang) == "boolean" then setWallbangState(cfg.isWallbang) end
 		if type(cfg.isHitboxExpand) == "boolean" then setHitboxState(cfg.isHitboxExpand) end
@@ -2117,6 +2167,8 @@ local function resetConfig()
 		isWallbang = false,
 		isNoclip = false,
 		autoSkipMode = "Off",
+		isSkipLimit = false,
+		skipMonsterLimit = 100,
 		isRapidFire = false,
 		rapidMult = 20,
 		isInstantReload = false,
@@ -2182,6 +2234,17 @@ ui.downHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(-HEIGHT_STE
 ui.upHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(HEIGHT_STEP) end)
 
 ui.autoSkipBtn.MouseButton1Click:Connect(cycleAutoSkipMode)
+ui.skipLimitBtn.MouseButton1Click:Connect(function() setSkipLimitState(not skipLimitCfg.enabled) end)
+ui.minusSkipLimitBtn.MouseButton1Click:Connect(function() setSkipMonsterLimit(skipLimitCfg.maxMonsters - skipLimitCfg.step) end)
+ui.plusSkipLimitBtn.MouseButton1Click:Connect(function() setSkipMonsterLimit(skipLimitCfg.maxMonsters + skipLimitCfg.step) end)
+ui.skipLimitInput.FocusLost:Connect(function()
+	local n = tonumber(ui.skipLimitInput.Text)
+	if n then
+		setSkipMonsterLimit(n)
+	else
+		ui.skipLimitInput.Text = tostring(skipLimitCfg.maxMonsters)
+	end
+end)
 ui.autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
 ui.antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
 ui.saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
@@ -2383,7 +2446,8 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		local wState = workspace:GetAttribute("RundeZustand") or "Lobby"
 		local alive = countAliveMonsters()
 		local gongReady = (workspace:GetAttribute("RundeGongStumm") == false) and " | กดฆ้องได้" or ""
-		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s", tostring(wNum), tostring(wState), alive, gongReady)
+		local skipPausedTag = (autoSkipMode ~= "Off" and skipLimitCfg.enabled and alive > skipLimitCfg.maxMonsters) and " | ⛔ เกินลิมิต" or ""
+		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s%s", tostring(wNum), tostring(wState), alive, gongReady, skipPausedTag)
 	end
 
 	local canWallbangTarget = false
@@ -2717,6 +2781,8 @@ setAntiAfkState(isAntiAfk)
 setNoSpreadState(isNoSpread)
 setNoRecoilState(isNoRecoil)
 setMultishotState(isMultishot)
+setSkipLimitState(skipLimitCfg.enabled)
+setSkipMonsterLimit(skipLimitCfg.maxMonsters)
 suppressSave = false
 local loadedCfg = loadConfig()
-print("[FlyCombatGui] Tabbed UI + InstantReload + NoSpread + NoRecoil + Multishot + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
+print("[FlyCombatGui] Tabbed UI + SkipLimit + Multishot + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
