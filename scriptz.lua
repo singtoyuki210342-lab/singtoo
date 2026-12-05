@@ -48,6 +48,7 @@ end
 -- เชื่อมต่อโมดูลของเกม
 -- ==========================================
 local BlasterController = nil
+local CameraRecoiler = nil
 local Constants = nil
 local GegnerConfig = nil
 local IndexConfig = nil
@@ -59,13 +60,23 @@ local shootUvIdx = nil
 
 _G.__OriginalBlasterRefs = _G.__OriginalBlasterRefs or {}
 _G.__OrigReloadTimes = _G.__OrigReloadTimes or {}
+_G.__OrigRateOfFires = _G.__OrigRateOfFires or {}
+_G.__OrigSpreads = _G.__OrigSpreads or {}
+_G.__OrigRecoilMins = _G.__OrigRecoilMins or {}
+_G.__OrigRecoilMaxs = _G.__OrigRecoilMaxs or {}
+_G.__OrigRaysPerShots = _G.__OrigRaysPerShots or {}
 
 pcall(function()
 	local blasterFolder = ReplicatedStorage:FindFirstChild("Blaster")
 	if blasterFolder then
 		local scriptsFolder = blasterFolder:FindFirstChild("Scripts")
-		if scriptsFolder and scriptsFolder:FindFirstChild("BlasterController") then
-			BlasterController = require(scriptsFolder.BlasterController)
+		if scriptsFolder then
+			if scriptsFolder:FindFirstChild("BlasterController") then
+				BlasterController = require(scriptsFolder.BlasterController)
+			end
+			if scriptsFolder:FindFirstChild("CameraRecoiler") then
+				CameraRecoiler = require(scriptsFolder.CameraRecoiler)
+			end
 		end
 		if blasterFolder:FindFirstChild("Constants") then
 			Constants = require(blasterFolder.Constants)
@@ -93,6 +104,16 @@ pcall(function()
 		if gm:FindFirstChild("IndexConfig") then
 			IndexConfig = require(gm.IndexConfig)
 		end
+	end
+
+	if BlasterController and type(BlasterController.reload) == "function" and not _G.__OriginalBlasterRefs.reload then
+		_G.__OriginalBlasterRefs.reload = BlasterController.reload
+	end
+	if BlasterController and type(BlasterController.recoil) == "function" and not _G.__OriginalBlasterRefs.recoil then
+		_G.__OriginalBlasterRefs.recoil = BlasterController.recoil
+	end
+	if CameraRecoiler and type(CameraRecoiler.recoil) == "function" and not _G.__OriginalBlasterRefs.cameraRecoil then
+		_G.__OriginalBlasterRefs.cameraRecoil = CameraRecoiler.recoil
 	end
 
 	if BlasterController and type(BlasterController.shoot) == "function" then
@@ -125,6 +146,11 @@ local autoSkipMode = "Off" -- "Off" | "Clear" | "Stack7"
 local isChainAll = false
 local isRapidFire = false
 local isInstantReload = false
+local isNoSpread = true
+local isNoRecoil = true
+local isMultishot = true
+local multishotCount = 8
+local MULTISHOT_CFG = { min = 2, max = 30, step = 2 }
 local isAutoReplay = false
 local isAntiAfk = true
 local targetPriority = "BaseNearest" -- "BaseNearest" | "BossFirst" | "NormalFirst" | "Nearest"
@@ -153,10 +179,10 @@ local MAX_HITBOX = 40
 local HITBOX_STEP = 4
 local HITBOX_PART_NAME = "__ExpandedHitbox"
 
-local rapidMult = 6
+local rapidMult = 20
 local MIN_RAPID = 2
-local MAX_RAPID = 20
-local RAPID_STEP = 2
+local MAX_RAPID = 200
+local RAPID_STEP = 10
 
 local MAX_CHAIN_TARGETS = 330
 local MAX_CHAIN_BEAMS = 15
@@ -215,36 +241,134 @@ local function getActiveBlaster()
 end
 
 -- ==========================================
--- ระบบรีโหลดกระสุนทันที (Instant Reload)
+-- ระบบรีโหลดกระสุนทันที (Instant Reload) + Boost RateOfFire
 -- ==========================================
-local function applyInstantReloadToBlaster(blaster, enabled)
+local function applyBlasterAttrOverride(cacheTbl, blaster, attrName, overrideVal, enabled)
 	if not blaster or typeof(blaster) ~= "Instance" then return end
 	if enabled then
-		if _G.__OrigReloadTimes[blaster] == nil then
-			local cur = blaster:GetAttribute("Rolled_ReloadTime")
-			_G.__OrigReloadTimes[blaster] = (cur == nil) and "__NIL__" or cur
+		if cacheTbl[blaster] == nil then
+			local cur = blaster:GetAttribute(attrName)
+			cacheTbl[blaster] = (cur == nil) and "__NIL__" or cur
 		end
-		if blaster:GetAttribute("Rolled_ReloadTime") ~= 0.01 then
-			blaster:SetAttribute("Rolled_ReloadTime", 0.01)
+		if blaster:GetAttribute(attrName) ~= overrideVal then
+			blaster:SetAttribute(attrName, overrideVal)
 		end
 	else
-		local saved = _G.__OrigReloadTimes[blaster]
+		local saved = cacheTbl[blaster]
 		if saved ~= nil then
-			blaster:SetAttribute("Rolled_ReloadTime", (saved == "__NIL__") and nil or saved)
-			_G.__OrigReloadTimes[blaster] = nil
+			blaster:SetAttribute(attrName, (saved == "__NIL__") and nil or saved)
+			cacheTbl[blaster] = nil
 		end
 	end
 end
 
-local function restoreAllReloadTimes()
-	for blaster, saved in pairs(_G.__OrigReloadTimes) do
+local function restoreAllBlasterAttrOverrides(cacheTbl, attrName)
+	for blaster, saved in pairs(cacheTbl) do
 		if typeof(blaster) == "Instance" and blaster.Parent then
 			pcall(function()
-				blaster:SetAttribute("Rolled_ReloadTime", (saved == "__NIL__") and nil or saved)
+				blaster:SetAttribute(attrName, (saved == "__NIL__") and nil or saved)
 			end)
 		end
 	end
-	table.clear(_G.__OrigReloadTimes)
+	table.clear(cacheTbl)
+end
+
+local function applyInstantReloadToBlaster(blaster, enabled)
+	applyBlasterAttrOverride(_G.__OrigReloadTimes, blaster, "Rolled_ReloadTime", 0.01, enabled)
+end
+
+local function restoreAllReloadTimes()
+	restoreAllBlasterAttrOverrides(_G.__OrigReloadTimes, "Rolled_ReloadTime")
+end
+
+local function applyRapidRofToBlaster(blaster, enabled)
+	applyBlasterAttrOverride(_G.__OrigRateOfFires, blaster, "Rolled_RateOfFire", 2400, enabled)
+end
+
+local function restoreAllRateOfFire()
+	restoreAllBlasterAttrOverrides(_G.__OrigRateOfFires, "Rolled_RateOfFire")
+end
+
+local function applyNoSpreadToBlaster(blaster, enabled)
+	applyBlasterAttrOverride(_G.__OrigSpreads, blaster, "Rolled_Spread", 0, enabled)
+end
+
+local function restoreAllSpreads()
+	restoreAllBlasterAttrOverrides(_G.__OrigSpreads, "Rolled_Spread")
+end
+
+local function applyNoRecoilToBlaster(blaster, enabled)
+	applyBlasterAttrOverride(_G.__OrigRecoilMins, blaster, "Rolled_RecoilMin", Vector2.zero, enabled)
+	applyBlasterAttrOverride(_G.__OrigRecoilMaxs, blaster, "Rolled_RecoilMax", Vector2.zero, enabled)
+end
+
+local function restoreAllRecoils()
+	restoreAllBlasterAttrOverrides(_G.__OrigRecoilMins, "Rolled_RecoilMin")
+	restoreAllBlasterAttrOverrides(_G.__OrigRecoilMaxs, "Rolled_RecoilMax")
+end
+
+local function applyMultishotToBlaster(blaster, enabled)
+	applyBlasterAttrOverride(_G.__OrigRaysPerShots, blaster, "Rolled_RaysPerShot", multishotCount, enabled)
+end
+
+local function restoreAllMultishots()
+	restoreAllBlasterAttrOverrides(_G.__OrigRaysPerShots, "Rolled_RaysPerShot")
+end
+
+local lastSentServerTs = 0
+local function nextMonotonicServerTs(hintTs)
+	local nowTs = workspace:GetServerTimeNow()
+	local maxAllowed = nowTs - 0.0001
+	if lastSentServerTs >= maxAllowed then
+		lastSentServerTs = maxAllowed - 0.02
+	end
+	local base = typeof(hintTs) == "number" and math.min(hintTs, maxAllowed) or maxAllowed
+	if base <= lastSentServerTs then
+		base = math.min(lastSentServerTs + 0.00005, maxAllowed)
+	end
+	lastSentServerTs = base
+	return base
+end
+
+local function getBurstStepParams(count, hintTs)
+	local nowTs = workspace:GetServerTimeNow()
+	local maxAllowed = (typeof(hintTs) == "number" and math.min(hintTs, nowTs) or nowTs) - 0.0001
+	if lastSentServerTs >= maxAllowed then
+		lastSentServerTs = maxAllowed - 0.025
+	end
+	local startTs = math.max(lastSentServerTs + 0.00001, maxAllowed - 0.025)
+	local endTs = math.max(startTs, maxAllowed)
+	local stepTs = (count > 1 and endTs > startTs) and ((endTs - startTs) / (count - 1)) or 0
+	return startTs, stepTs
+end
+
+local lastReloadSentAt = 0
+local lastReloadBlaster = nil
+local waitingServerReload = false
+
+local function safeTriggerReload(ab, now)
+	if not ab or not ab.equipped or not ab.blaster then return false end
+	now = now or os.clock()
+	if ab.blaster:GetAttribute("_reloading") == true then
+		waitingServerReload = true
+		return false
+	end
+	if (now - lastReloadSentAt) < 0.45 and lastReloadBlaster == ab.blaster then
+		return false
+	end
+	local serverAmmo = tonumber(ab.blaster:GetAttribute("_ammo"))
+	if typeof(serverAmmo) == "number" and serverAmmo <= 0 then
+		ab.ammo = 0
+	end
+	ab.reloading = false
+	lastReloadSentAt = now
+	lastReloadBlaster = ab.blaster
+	waitingServerReload = true
+	if type(ab.reload) == "function" then
+		pcall(function() ab:reload() end)
+		return true
+	end
+	return false
 end
 
 -- ==========================================
@@ -808,7 +932,8 @@ local function fireChainBurst(timestamp, blaster, originPos, alreadyHitHums, aim
 		return
 	end
 	local now = os.clock()
-	if now - lastChainAt < 0.14 then return end
+	local chainCd = isRapidFire and 0.03 or 0.14
+	if now - lastChainAt < chainCd then return end
 
 	local serverAmmo = tonumber(blaster:GetAttribute("_ammo")) or 0
 	local budget = maxAmmoBudget or math.max(0, serverAmmo - 1)
@@ -868,10 +993,12 @@ local function fireChainBurst(timestamp, blaster, originPos, alreadyHitHums, aim
 
 	local beamStart = prevBeamPos or originPos
 	local count = math.min(maxExtra, #extras)
+	local startTs, stepTs = getBurstStepParams(count, timestamp)
 	for i = 1, count do
 		local item = extras[i]
 		local extraCf = CFrame.lookAt(item.fireOrigin, item.part.Position)
-		realShootRemote:FireServer(timestamp - i * 0.0002, blaster, extraCf, { ["1"] = item.hum }, aiming)
+		local shotTs = nextMonotonicServerTs(startTs + (i - 1) * stepTs)
+		realShootRemote:FireServer(shotTs, blaster, extraCf, { ["1"] = item.hum }, aiming)
 		if i <= MAX_CHAIN_BEAMS then
 			drawBounceBeam(beamStart, item.part.Position)
 			beamStart = item.part.Position
@@ -887,8 +1014,8 @@ local function fireChainBurst(timestamp, blaster, originPos, alreadyHitHums, aim
 				if ab.guiController and type(ab.guiController.setAmmo) == "function" then
 					pcall(function() ab.guiController:setAmmo(remain) end)
 				end
-				if remain <= 0 and not ab.reloading and type(ab.reload) == "function" then
-					pcall(function() ab:reload() end)
+				if remain <= 0 then
+					safeTriggerReload(ab, os.clock())
 				end
 			end
 		end
@@ -926,16 +1053,56 @@ local shootProxy = {
 			end
 		end
 
-		realShootRemote:FireServer(timestamp, blaster, cf, hits, aiming)
+		local monoTs = nextMonotonicServerTs(timestamp)
+		realShootRemote:FireServer(monoTs, blaster, cf, hits, aiming)
 
 		if isChainAll and typeof(cf) == "CFrame" then
-			fireChainBurst(timestamp, blaster, cf.Position, alreadyHitHums, aiming, primaryTargetPos or cf.Position)
+			fireChainBurst(monoTs, blaster, cf.Position, alreadyHitHums, aiming, primaryTargetPos or cf.Position)
 		end
 	end
 }
 
 local function syncBlasterHooks()
-	if not BlasterController or type(BlasterController.shoot) ~= "function" then return end
+	if CameraRecoiler and _G.__OriginalBlasterRefs.cameraRecoil then
+		CameraRecoiler.recoil = isNoRecoil and function() end or _G.__OriginalBlasterRefs.cameraRecoil
+	end
+
+	if not BlasterController then return end
+
+	if _G.__OriginalBlasterRefs.recoil then
+		BlasterController.recoil = isNoRecoil and function() end or _G.__OriginalBlasterRefs.recoil
+	end
+
+	if type(BlasterController.reload) == "function" and _G.__OriginalBlasterRefs.reload then
+		local origReload = _G.__OriginalBlasterRefs.reload
+		if isRapidFire or isInstantReload then
+			BlasterController.reload = function(self, ...)
+				if self and self.blaster then
+					local sAmmo = tonumber(self.blaster:GetAttribute("_ammo"))
+					local sRel = (self.blaster:GetAttribute("_reloading") == true)
+					if typeof(sAmmo) == "number" and sAmmo > 0 and not sRel and not UserInputService:IsKeyDown(Enum.KeyCode.R) then
+						self.ammo = sAmmo
+						self.reloading = false
+						if self.guiController and type(self.guiController.setAmmo) == "function" then
+							pcall(function()
+								self.guiController:setReloading(false)
+								self.guiController:setAmmo(sAmmo)
+							end)
+						end
+						if self.activated and self.equipped and not self.shooting and type(self.startShooting) == "function" then
+							task.spawn(function() pcall(function() self:startShooting() end) end)
+						end
+						return
+					end
+				end
+				return origReload(self, ...)
+			end
+		else
+			BlasterController.reload = origReload
+		end
+	end
+
+	if type(BlasterController.shoot) ~= "function" then return end
 	if not realCastRays or not realShootRemote then return end
 
 	local needCastHook = (isWallbang or isHitboxExpand)
@@ -1086,261 +1253,275 @@ end
 -- ==========================================
 -- สร้าง ScreenGui (แบ่ง 3 หมวดหมู่ ดูง่าย กะทัดรัด)
 -- ==========================================
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "FlyCombatGui"
-screenGui.ResetOnSpawn = false
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = guiParent
+local ui = {}
+do
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "FlyCombatGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.Parent = guiParent
+	ui.screenGui = screenGui
 
-local floatBtn = Instance.new("TextButton")
-floatBtn.Name = "FloatToggle"
-floatBtn.Size = UDim2.new(0, 42, 0, 42)
-floatBtn.Position = UDim2.new(0, 12, 0.42, 0)
-floatBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
-floatBtn.Text = "🕊️"
-floatBtn.TextSize = 20
-floatBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-floatBtn.BorderSizePixel = 0
-floatBtn.Active = true
-floatBtn.Parent = screenGui
+	local floatBtn = Instance.new("TextButton")
+	floatBtn.Name = "FloatToggle"
+	floatBtn.Size = UDim2.new(0, 42, 0, 42)
+	floatBtn.Position = UDim2.new(0, 12, 0.42, 0)
+	floatBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
+	floatBtn.Text = "🕊️"
+	floatBtn.TextSize = 20
+	floatBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	floatBtn.BorderSizePixel = 0
+	floatBtn.Active = true
+	floatBtn.Parent = screenGui
+	ui.floatBtn = floatBtn
 
-local floatCorner = Instance.new("UICorner")
-floatCorner.CornerRadius = UDim.new(1, 0)
-floatCorner.Parent = floatBtn
+	local floatCorner = Instance.new("UICorner")
+	floatCorner.CornerRadius = UDim.new(1, 0)
+	floatCorner.Parent = floatBtn
 
-local floatStroke = Instance.new("UIStroke")
-floatStroke.Color = Color3.fromRGB(175, 55, 55)
-floatStroke.Thickness = 2
-floatStroke.Parent = floatBtn
+	local floatStroke = Instance.new("UIStroke")
+	floatStroke.Color = Color3.fromRGB(175, 55, 55)
+	floatStroke.Thickness = 2
+	floatStroke.Parent = floatBtn
+	ui.floatStroke = floatStroke
 
--- หน้าต่างหลักขนาดกะทัดรัด (276 x 374)
-local mainFrame = Instance.new("Frame")
-mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 276, 0, 374)
-mainFrame.Position = UDim2.new(0, 62, 0.22, 0)
-mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
-mainFrame.BorderSizePixel = 0
-mainFrame.Active = true
-mainFrame.ClipsDescendants = true
-mainFrame.Parent = screenGui
+	-- หน้าต่างหลักขนาดกะทัดรัด (276 x 434)
+	local mainFrame = Instance.new("Frame")
+	mainFrame.Name = "MainFrame"
+	mainFrame.Size = UDim2.new(0, 276, 0, 434)
+	mainFrame.Position = UDim2.new(0, 62, 0.22, 0)
+	mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+	mainFrame.BorderSizePixel = 0
+	mainFrame.Active = true
+	mainFrame.ClipsDescendants = true
+	mainFrame.Parent = screenGui
+	ui.mainFrame = mainFrame
 
-local mainCorner = Instance.new("UICorner")
-mainCorner.CornerRadius = UDim.new(0, 8)
-mainCorner.Parent = mainFrame
+	local mainCorner = Instance.new("UICorner")
+	mainCorner.CornerRadius = UDim.new(0, 8)
+	mainCorner.Parent = mainFrame
 
-local mainStroke = Instance.new("UIStroke")
-mainStroke.Color = Color3.fromRGB(55, 65, 85)
-mainStroke.Thickness = 1.5
-mainStroke.Parent = mainFrame
+	local mainStroke = Instance.new("UIStroke")
+	mainStroke.Color = Color3.fromRGB(55, 65, 85)
+	mainStroke.Thickness = 1.5
+	mainStroke.Parent = mainFrame
 
-local topBar = Instance.new("Frame")
-topBar.Size = UDim2.new(1, 0, 0, 30)
-topBar.BackgroundColor3 = Color3.fromRGB(15, 17, 24)
-topBar.BorderSizePixel = 0
-topBar.Parent = mainFrame
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 30)
+	topBar.BackgroundColor3 = Color3.fromRGB(15, 17, 24)
+	topBar.BorderSizePixel = 0
+	topBar.Parent = mainFrame
+	ui.topBar = topBar
 
-local titleLabel = Instance.new("TextLabel")
-titleLabel.Text = "🕊️ Fly & Combat Hub"
-titleLabel.Size = UDim2.new(1, -34, 1, 0)
-titleLabel.Position = UDim2.new(0, 10, 0, 0)
-titleLabel.BackgroundTransparency = 1
-titleLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
-titleLabel.TextSize = 12
-titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.Parent = topBar
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Text = "🕊️ Fly & Combat Hub"
+	titleLabel.Size = UDim2.new(1, -34, 1, 0)
+	titleLabel.Position = UDim2.new(0, 10, 0, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.TextColor3 = Color3.fromRGB(240, 245, 255)
+	titleLabel.TextSize = 12
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = topBar
 
-local closeBtn = Instance.new("TextButton")
-closeBtn.Text = "X"
-closeBtn.Size = UDim2.new(0, 22, 0, 22)
-closeBtn.Position = UDim2.new(1, -26, 0, 4)
-closeBtn.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
-closeBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.TextSize = 11
-closeBtn.BorderSizePixel = 0
-closeBtn.Parent = topBar
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Text = "X"
+	closeBtn.Size = UDim2.new(0, 22, 0, 22)
+	closeBtn.Position = UDim2.new(1, -26, 0, 4)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
+	closeBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 11
+	closeBtn.BorderSizePixel = 0
+	closeBtn.Parent = topBar
+	ui.closeBtn = closeBtn
 
-local closeCorner = Instance.new("UICorner")
-closeCorner.CornerRadius = UDim.new(0, 4)
-closeCorner.Parent = closeBtn
+	local closeCorner = Instance.new("UICorner")
+	closeCorner.CornerRadius = UDim.new(0, 4)
+	closeCorner.Parent = closeBtn
 
-local function makeBtn(parent, text, x, y, w, h, bg, textSize)
-	local b = Instance.new("TextButton")
-	b.Text = text
-	b.Position = UDim2.new(0, x, 0, y)
-	b.Size = UDim2.new(0, w, 0, h)
-	b.BackgroundColor3 = bg
-	b.TextColor3 = Color3.fromRGB(255, 255, 255)
-	b.Font = Enum.Font.GothamBold
-	b.TextSize = textSize or 11
-	b.BorderSizePixel = 0
-	b.Parent = parent
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 5)
-	c.Parent = b
-	return b
+	local function makeBtn(parent, text, x, y, w, h, bg, textSize)
+		local b = Instance.new("TextButton")
+		b.Text = text
+		b.Position = UDim2.new(0, x, 0, y)
+		b.Size = UDim2.new(0, w, 0, h)
+		b.BackgroundColor3 = bg
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = textSize or 11
+		b.BorderSizePixel = 0
+		b.Parent = parent
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = b
+		return b
+	end
+
+	local function makeLabel(parent, text, x, y, w, h, bg, color, textSize)
+		local l = Instance.new("TextLabel")
+		l.Text = text
+		l.Position = UDim2.new(0, x, 0, y)
+		l.Size = UDim2.new(0, w, 0, h)
+		l.BackgroundColor3 = bg
+		l.TextColor3 = color
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = textSize or 11
+		l.BorderSizePixel = 0
+		l.TextTruncate = Enum.TextTruncate.AtEnd
+		l.Parent = parent
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = l
+		return l
+	end
+
+	-- แถวปุ่มลัดหลัก (แสดงทุกหน้า)
+	ui.flyToggleBtn = makeBtn(mainFrame, "✈️ บิน: ปิด [F]", 10, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
+	ui.shootToggleBtn = makeBtn(mainFrame, "🔫 ยิงออโต้: ปิด [G]", 141, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
+
+	-- แถบเลือกหมวดหมู่ 3 หน้า
+	ui.tabCombatBtn = makeBtn(mainFrame, "⚔️ ยิง & เป้า", 10, 66, 82, 25, Color3.fromRGB(50, 120, 225), 10)
+	ui.tabFlyBtn = makeBtn(mainFrame, "🕊️ บิน & ตาม", 97, 66, 82, 25, Color3.fromRGB(32, 36, 48), 10)
+	ui.tabSystemBtn = makeBtn(mainFrame, "⚙️ ระบบ/เซฟ", 184, 66, 82, 25, Color3.fromRGB(32, 36, 48), 10)
+
+	-- พื้นที่แสดงเนื้อหาแต่ละหน้า
+	local contentFrame = Instance.new("Frame")
+	contentFrame.Name = "ContentArea"
+	contentFrame.Position = UDim2.new(0, 0, 0, 96)
+	contentFrame.Size = UDim2.new(1, 0, 0, 290)
+	contentFrame.BackgroundTransparency = 1
+	contentFrame.BorderSizePixel = 0
+	contentFrame.Parent = mainFrame
+
+	local combatPage = Instance.new("Frame")
+	combatPage.Name = "CombatPage"
+	combatPage.Size = UDim2.new(1, 0, 1, 0)
+	combatPage.BackgroundTransparency = 1
+	combatPage.Parent = contentFrame
+	ui.combatPage = combatPage
+
+	local flyPage = Instance.new("Frame")
+	flyPage.Name = "FlyPage"
+	flyPage.Size = UDim2.new(1, 0, 1, 0)
+	flyPage.BackgroundTransparency = 1
+	flyPage.Visible = false
+	flyPage.Parent = contentFrame
+	ui.flyPage = flyPage
+
+	local systemPage = Instance.new("Frame")
+	systemPage.Name = "SystemPage"
+	systemPage.Size = UDim2.new(1, 0, 1, 0)
+	systemPage.BackgroundTransparency = 1
+	systemPage.Visible = false
+	systemPage.Parent = contentFrame
+	ui.systemPage = systemPage
+
+	-- หน้า 1: ⚔️ ยิง & เป้าหมาย
+	ui.aimToggleBtn = makeBtn(combatPage, "🎯 ล็อกมอน: ปิด", 10, 2, 125, 26, Color3.fromRGB(48, 52, 65), 11)
+	ui.wallbangBtn = makeBtn(combatPage, "🧱 ยิงทะลุกำแพง: ปิด", 141, 2, 125, 26, Color3.fromRGB(48, 52, 65), 10)
+
+	ui.rapidToggleBtn = makeBtn(combatPage, "🔥 ยิงรัว (Rapid): ปิด", 10, 33, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusRapidBtn = makeBtn(combatPage, "-10", 156, 33, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.rapidMultLabel = makeBtn(combatPage, "20x", 193, 33, 36, 26, Color3.fromRGB(28, 32, 44), 10)
+	ui.rapidMultLabel.TextColor3 = Color3.fromRGB(255, 165, 95)
+	ui.plusRapidBtn = makeBtn(combatPage, "+10", 232, 33, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+
+	ui.chainAllBtn = makeBtn(combatPage, "⚡ ชิ่งทุกตัว (330): ปิด", 10, 64, 125, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.instantReloadBtn = makeBtn(combatPage, "⚡ รีโหลดทันที: ปิด", 141, 64, 125, 26, Color3.fromRGB(48, 52, 65), 10)
+
+	ui.noSpreadBtn = makeBtn(combatPage, "🎯 ไม่กระจาย: เปิด", 10, 95, 125, 26, Color3.fromRGB(45, 155, 125), 10)
+	ui.noRecoilBtn = makeBtn(combatPage, "🔫 ลดแรงดีด: เปิด", 141, 95, 125, 26, Color3.fromRGB(45, 155, 125), 10)
+
+	ui.multishotBtn = makeBtn(combatPage, "💥 ยิงหลายนัด: เปิด", 10, 126, 142, 26, Color3.fromRGB(185, 95, 45), 10)
+	ui.minusMultishotBtn = makeBtn(combatPage, "-2", 156, 126, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.multishotCountLabel = makeLabel(combatPage, "8 นัด", 193, 126, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 195, 110), 10)
+	ui.plusMultishotBtn = makeBtn(combatPage, "+2", 232, 126, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+
+	ui.hitboxToggleBtn = makeBtn(combatPage, "📦 Hitbox มอน: ปิด", 10, 157, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusHitboxBtn = makeBtn(combatPage, "-4", 156, 157, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+	ui.hitboxSizeLabel = makeLabel(combatPage, "14", 193, 157, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
+	ui.plusHitboxBtn = makeBtn(combatPage, "+4", 232, 157, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+
+	ui.prioBaseBtn = makeBtn(combatPage, "🏰 ใกล้ฐาน", 10, 189, 61, 26, Color3.fromRGB(50, 120, 225), 10)
+	ui.prioBossBtn = makeBtn(combatPage, "👑 บอส", 75, 189, 61, 26, Color3.fromRGB(32, 36, 48), 10)
+	ui.prioNormBtn = makeBtn(combatPage, "🧟 มอน", 140, 189, 61, 26, Color3.fromRGB(32, 36, 48), 10)
+	ui.prioNearBtn = makeBtn(combatPage, "📍 ใกล้ตัว", 205, 189, 61, 26, Color3.fromRGB(32, 36, 48), 10)
+
+	ui.targetDisplay = makeLabel(combatPage, "🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 221, 256, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+
+	makeLabel(combatPage, "💡 ปิด 'ไม่กระจาย' เพื่อดูกระสุนหลายนัดบานออกชัดเจน", 10, 253, 256, 24, Color3.fromRGB(24, 28, 38), Color3.fromRGB(150, 165, 185), 9)
+
+	-- หน้า 2: 🕊️ บิน & บินตามมอน
+	ui.noclipBtn = makeBtn(flyPage, "👻 บินทะลุกำแพง (Noclip): ปิด", 10, 2, 256, 26, Color3.fromRGB(48, 52, 65), 10)
+
+	ui.followToggleBtn = makeBtn(flyPage, "🚁 บินตามมอน: ปิด", 10, 33, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusFollowBtn = makeBtn(flyPage, "-5", 156, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+	ui.followDistLabel = makeLabel(flyPage, "25m", 193, 33, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
+	ui.plusFollowBtn = makeBtn(flyPage, "+5", 232, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+
+	makeLabel(flyPage, "☁️ สูงเหนือมอน:", 10, 64, 142, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+	ui.minusFollowHeightBtn = makeBtn(flyPage, "-5", 156, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+	ui.followHeightLabel = makeLabel(flyPage, "15m", 193, 64, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+	ui.plusFollowHeightBtn = makeBtn(flyPage, "+5", 232, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+
+	ui.speedDisplay = makeLabel(flyPage, "⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 94, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+
+	ui.presetBtns = {}
+	for i, preset in ipairs(speedPresets) do
+		ui.presetBtns[preset.speed] = makeBtn(flyPage, preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 65, 120, 61, 25, Color3.fromRGB(32, 36, 48), 10)
+	end
+
+	ui.minusSpeedBtn = makeBtn(flyPage, "- ลดความเร็ว (10)", 10, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
+	ui.plusSpeedBtn = makeBtn(flyPage, "+ เพิ่มความเร็ว (10)", 141, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
+
+	ui.heightDisplay = makeLabel(flyPage, "📐 ความสูง (Y): 0 Studs", 10, 178, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
+
+	ui.downHeightBtn = makeBtn(flyPage, "⬇️ ลดระดับ (-10)", 10, 204, 125, 25, Color3.fromRGB(40, 62, 95), 10)
+	ui.upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 204, 125, 25, Color3.fromRGB(40, 95, 130), 10)
+
+	-- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
+	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 35, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 68, 256, 28, Color3.fromRGB(45, 165, 120), 11)
+
+	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 101, 170, 26, Color3.fromRGB(42, 74, 115), 10)
+	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 101, 80, 26, Color3.fromRGB(70, 48, 52), 10)
+
+	local sysInfoBox = Instance.new("TextLabel")
+	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• กด [F] = เปิด/ปิด บิน | กด [G] = เปิด/ปิด ยิงออโต้\n• ข้ามเวฟมี 3 แบบ: ปิด / หมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันเตะ Idle 20 นาที + บันทึก JSON อัตโนมัติ\n• กดปุ่มลอย 🕊️ เพื่อซ่อน/แสดงหน้าต่างเมนู"
+	sysInfoBox.Position = UDim2.new(0, 10, 0, 132)
+	sysInfoBox.Size = UDim2.new(0, 256, 0, 150)
+	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+	sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
+	sysInfoBox.Font = Enum.Font.Gotham
+	sysInfoBox.TextSize = 9
+	sysInfoBox.TextWrapped = true
+	sysInfoBox.TextXAlignment = Enum.TextXAlignment.Left
+	sysInfoBox.TextYAlignment = Enum.TextYAlignment.Top
+	sysInfoBox.BorderSizePixel = 0
+	sysInfoBox.Parent = systemPage
+	local siPad = Instance.new("UIPadding")
+	siPad.PaddingLeft = UDim.new(0, 8)
+	siPad.PaddingRight = UDim.new(0, 8)
+	siPad.PaddingTop = UDim.new(0, 6)
+	siPad.Parent = sysInfoBox
+	local siCorner = Instance.new("UICorner")
+	siCorner.CornerRadius = UDim.new(0, 6)
+	siCorner.Parent = sysInfoBox
+
+	-- แถบสถานะล่างสุด (แสดงทุกหน้า)
+	ui.waveInfoLabel = makeLabel(mainFrame, "🌊 เวฟ: - | มอนในฉาก: -", 10, 390, 256, 22, Color3.fromRGB(24, 28, 38), Color3.fromRGB(175, 215, 255), 10)
+
+	local tipLabel = Instance.new("TextLabel")
+	tipLabel.Text = "F=บิน | G=ยิงออโต้ | กด 🕊️ ซ่อนเมนู | Auto Save"
+	tipLabel.Size = UDim2.new(1, 0, 0, 15)
+	tipLabel.Position = UDim2.new(0, 0, 0, 415)
+	tipLabel.BackgroundTransparency = 1
+	tipLabel.TextColor3 = Color3.fromRGB(130, 138, 155)
+	tipLabel.TextSize = 9
+	tipLabel.Font = Enum.Font.Gotham
+	tipLabel.Parent = mainFrame
 end
-
-local function makeLabel(parent, text, x, y, w, h, bg, color, textSize)
-	local l = Instance.new("TextLabel")
-	l.Text = text
-	l.Position = UDim2.new(0, x, 0, y)
-	l.Size = UDim2.new(0, w, 0, h)
-	l.BackgroundColor3 = bg
-	l.TextColor3 = color
-	l.Font = Enum.Font.GothamBold
-	l.TextSize = textSize or 11
-	l.BorderSizePixel = 0
-	l.TextTruncate = Enum.TextTruncate.AtEnd
-	l.Parent = parent
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, 5)
-	c.Parent = l
-	return l
-end
-
--- แถวปุ่มลัดหลัก (แสดงทุกหน้า)
-local flyToggleBtn = makeBtn(mainFrame, "✈️ บิน: ปิด [F]", 10, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
-local shootToggleBtn = makeBtn(mainFrame, "🔫 ยิงออโต้: ปิด [G]", 141, 34, 125, 27, Color3.fromRGB(175, 55, 55), 11)
-
--- แถบเลือกหมวดหมู่ 3 หน้า
-local tabCombatBtn = makeBtn(mainFrame, "⚔️ ยิง & เป้า", 10, 66, 82, 25, Color3.fromRGB(50, 120, 225), 10)
-local tabFlyBtn = makeBtn(mainFrame, "🕊️ บิน & ตาม", 97, 66, 82, 25, Color3.fromRGB(32, 36, 48), 10)
-local tabSystemBtn = makeBtn(mainFrame, "⚙️ ระบบ/เซฟ", 184, 66, 82, 25, Color3.fromRGB(32, 36, 48), 10)
-
--- พื้นที่แสดงเนื้อหาแต่ละหน้า
-local contentFrame = Instance.new("Frame")
-contentFrame.Name = "ContentArea"
-contentFrame.Position = UDim2.new(0, 0, 0, 96)
-contentFrame.Size = UDim2.new(1, 0, 0, 230)
-contentFrame.BackgroundTransparency = 1
-contentFrame.BorderSizePixel = 0
-contentFrame.Parent = mainFrame
-
-local combatPage = Instance.new("Frame")
-combatPage.Name = "CombatPage"
-combatPage.Size = UDim2.new(1, 0, 1, 0)
-combatPage.BackgroundTransparency = 1
-combatPage.Parent = contentFrame
-
-local flyPage = Instance.new("Frame")
-flyPage.Name = "FlyPage"
-flyPage.Size = UDim2.new(1, 0, 1, 0)
-flyPage.BackgroundTransparency = 1
-flyPage.Visible = false
-flyPage.Parent = contentFrame
-
-local systemPage = Instance.new("Frame")
-systemPage.Name = "SystemPage"
-systemPage.Size = UDim2.new(1, 0, 1, 0)
-systemPage.BackgroundTransparency = 1
-systemPage.Visible = false
-systemPage.Parent = contentFrame
-
--- ==========================================
--- หน้า 1: ⚔️ ยิง & เป้าหมาย
--- ==========================================
-local aimToggleBtn = makeBtn(combatPage, "🎯 ล็อกมอน: ปิด", 10, 2, 125, 26, Color3.fromRGB(48, 52, 65), 11)
-local wallbangBtn = makeBtn(combatPage, "🧱 ยิงทะลุกำแพง: ปิด", 141, 2, 125, 26, Color3.fromRGB(48, 52, 65), 10)
-
-local rapidToggleBtn = makeBtn(combatPage, "🔥 ยิงรัว (Rapid): ปิด", 10, 34, 142, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusRapidBtn = makeBtn(combatPage, "-2", 156, 34, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-local rapidMultLabel = makeLabel(combatPage, "6x", 193, 34, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 165, 95), 11)
-local plusRapidBtn = makeBtn(combatPage, "+2", 232, 34, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-
-local chainAllBtn = makeBtn(combatPage, "⚡ ชิ่งทุกตัว (330): ปิด", 10, 66, 125, 26, Color3.fromRGB(48, 52, 65), 10)
-local instantReloadBtn = makeBtn(combatPage, "⚡ รีโหลดทันที: ปิด", 141, 66, 125, 26, Color3.fromRGB(48, 52, 65), 10)
-
-local hitboxToggleBtn = makeBtn(combatPage, "📦 Hitbox มอน: ปิด", 10, 98, 142, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusHitboxBtn = makeBtn(combatPage, "-4", 156, 98, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-local hitboxSizeLabel = makeLabel(combatPage, "14", 193, 98, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
-local plusHitboxBtn = makeBtn(combatPage, "+4", 232, 98, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-
-local prioBaseBtn = makeBtn(combatPage, "🏰 ใกล้ฐาน", 10, 132, 61, 26, Color3.fromRGB(50, 120, 225), 10)
-local prioBossBtn = makeBtn(combatPage, "👑 บอส", 75, 132, 61, 26, Color3.fromRGB(32, 36, 48), 10)
-local prioNormBtn = makeBtn(combatPage, "🧟 มอน", 140, 132, 61, 26, Color3.fromRGB(32, 36, 48), 10)
-local prioNearBtn = makeBtn(combatPage, "📍 ใกล้ตัว", 205, 132, 61, 26, Color3.fromRGB(32, 36, 48), 10)
-
-local targetDisplay = makeLabel(combatPage, "🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 166, 256, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
-
-local combatHint = makeLabel(combatPage, "💡 เปิด ล็อกมอน + ยิงรัว + ชิ่งทุกตัว เพื่อเคลียร์ทั้งแมพไวสุด", 10, 198, 256, 24, Color3.fromRGB(24, 28, 38), Color3.fromRGB(150, 165, 185), 9)
-
--- ==========================================
--- หน้า 2: 🕊️ บิน & บินตามมอน
--- ==========================================
-local noclipBtn = makeBtn(flyPage, "👻 บินทะลุกำแพง (Noclip): ปิด", 10, 2, 256, 26, Color3.fromRGB(48, 52, 65), 10)
-
-local followToggleBtn = makeBtn(flyPage, "🚁 บินตามมอน: ปิด", 10, 33, 142, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusFollowBtn = makeBtn(flyPage, "-5", 156, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-local followDistLabel = makeLabel(flyPage, "25m", 193, 33, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
-local plusFollowBtn = makeBtn(flyPage, "+5", 232, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-
-local followHeightTag = makeLabel(flyPage, "☁️ สูงเหนือมอน:", 10, 64, 142, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-local minusFollowHeightBtn = makeBtn(flyPage, "-5", 156, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
-local followHeightLabel = makeLabel(flyPage, "15m", 193, 64, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-local plusFollowHeightBtn = makeBtn(flyPage, "+5", 232, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
-
-local speedDisplay = makeLabel(flyPage, "⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 94, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
-
-local presetBtns = {}
-for i, preset in ipairs(speedPresets) do
-	local b = makeBtn(flyPage, preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 65, 120, 61, 25, Color3.fromRGB(32, 36, 48), 10)
-	presetBtns[preset.speed] = b
-end
-
-local minusSpeedBtn = makeBtn(flyPage, "- ลดความเร็ว (10)", 10, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
-local plusSpeedBtn = makeBtn(flyPage, "+ เพิ่มความเร็ว (10)", 141, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
-
-local heightDisplay = makeLabel(flyPage, "📐 ความสูง (Y): 0 Studs", 10, 178, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
-
-local downHeightBtn = makeBtn(flyPage, "⬇️ ลดระดับ (-10)", 10, 204, 125, 25, Color3.fromRGB(40, 62, 95), 10)
-local upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 204, 125, 25, Color3.fromRGB(40, 95, 130), 10)
-
--- ==========================================
--- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
--- ==========================================
-local autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 256, 28, Color3.fromRGB(48, 52, 65), 11)
-local autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 35, 256, 28, Color3.fromRGB(48, 52, 65), 11)
-local antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 68, 256, 28, Color3.fromRGB(45, 165, 120), 11)
-
-local saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 101, 170, 26, Color3.fromRGB(42, 74, 115), 10)
-local resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 101, 80, 26, Color3.fromRGB(70, 48, 52), 10)
-
-local sysInfoBox = Instance.new("TextLabel")
-sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• กด [F] = เปิด/ปิด บิน | กด [G] = เปิด/ปิด ยิงออโต้\n• ข้ามเวฟมี 3 แบบ: ปิด / หมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันเตะ Idle 20 นาที + บันทึก JSON อัตโนมัติ\n• กดปุ่มลอย 🕊️ เพื่อซ่อน/แสดงหน้าต่างเมนู"
-sysInfoBox.Position = UDim2.new(0, 10, 0, 132)
-sysInfoBox.Size = UDim2.new(0, 256, 0, 92)
-sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
-sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
-sysInfoBox.Font = Enum.Font.Gotham
-sysInfoBox.TextSize = 9
-sysInfoBox.TextWrapped = true
-sysInfoBox.TextXAlignment = Enum.TextXAlignment.Left
-sysInfoBox.TextYAlignment = Enum.TextYAlignment.Top
-sysInfoBox.BorderSizePixel = 0
-sysInfoBox.Parent = systemPage
-local siPad = Instance.new("UIPadding")
-siPad.PaddingLeft = UDim.new(0, 8)
-siPad.PaddingRight = UDim.new(0, 8)
-siPad.PaddingTop = UDim.new(0, 6)
-siPad.Parent = sysInfoBox
-local siCorner = Instance.new("UICorner")
-siCorner.CornerRadius = UDim.new(0, 6)
-siCorner.Parent = sysInfoBox
-
--- แถบสถานะล่างสุด (แสดงทุกหน้า)
-local waveInfoLabel = makeLabel(mainFrame, "🌊 เวฟ: - | มอนในฉาก: -", 10, 330, 256, 22, Color3.fromRGB(24, 28, 38), Color3.fromRGB(175, 215, 255), 10)
-
-local tipLabel = Instance.new("TextLabel")
-tipLabel.Text = "F=บิน | G=ยิงออโต้ | กด 🕊️ ซ่อนเมนู | Auto Save"
-tipLabel.Size = UDim2.new(1, 0, 0, 15)
-tipLabel.Position = UDim2.new(0, 0, 0, 355)
-tipLabel.BackgroundTransparency = 1
-tipLabel.TextColor3 = Color3.fromRGB(130, 138, 155)
-tipLabel.TextSize = 9
-tipLabel.Font = Enum.Font.Gotham
-tipLabel.Parent = mainFrame
 
 -- ==========================================
 -- ระบบ Save / Load Config (JSON)
@@ -1360,6 +1541,10 @@ local function saveConfig(showFeedback)
 		isRapidFire = isRapidFire,
 		rapidMult = rapidMult,
 		isInstantReload = isInstantReload,
+		isNoSpread = isNoSpread,
+		isNoRecoil = isNoRecoil,
+		isMultishot = isMultishot,
+		multishotCount = multishotCount,
 		isFlyFollow = isFlyFollow,
 		followDist = followDist,
 		followHeight = followHeight,
@@ -1370,8 +1555,8 @@ local function saveConfig(showFeedback)
 		isHitboxExpand = isHitboxExpand,
 		hitboxSize = hitboxSize,
 		flySpeed = flySpeed,
-		mainPos = { mainFrame.Position.X.Scale, mainFrame.Position.X.Offset, mainFrame.Position.Y.Scale, mainFrame.Position.Y.Offset },
-		floatPos = { floatBtn.Position.X.Scale, floatBtn.Position.X.Offset, floatBtn.Position.Y.Scale, floatBtn.Position.Y.Offset },
+		mainPos = { ui.mainFrame.Position.X.Scale, ui.mainFrame.Position.X.Offset, ui.mainFrame.Position.Y.Scale, ui.mainFrame.Position.Y.Offset },
+		floatPos = { ui.floatBtn.Position.X.Scale, ui.floatBtn.Position.X.Offset, ui.floatBtn.Position.Y.Scale, ui.floatBtn.Position.Y.Offset },
 	}
 
 	local ok, encoded = pcall(function()
@@ -1380,12 +1565,12 @@ local function saveConfig(showFeedback)
 	if ok and type(encoded) == "string" then
 		pcall(writefile, CONFIG_FILE, encoded)
 		if showFeedback then
-			saveConfigBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 95)
-			saveConfigBtn.Text = "✅ บันทึกแล้ว!"
+			ui.saveConfigBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 95)
+			ui.saveConfigBtn.Text = "✅ บันทึกแล้ว!"
 			task.delay(1.2, function()
-				if saveConfigBtn and saveConfigBtn.Parent then
-					saveConfigBtn.BackgroundColor3 = Color3.fromRGB(42, 74, 115)
-					saveConfigBtn.Text = "💾 บันทึก Config (Auto)"
+				if ui.saveConfigBtn and ui.saveConfigBtn.Parent then
+					ui.saveConfigBtn.BackgroundColor3 = Color3.fromRGB(42, 74, 115)
+					ui.saveConfigBtn.Text = "💾 บันทึก Config (Auto)"
 				end
 			end)
 		end
@@ -1394,14 +1579,14 @@ end
 
 local function selectTab(tabName)
 	activeTab = tabName
-	combatPage.Visible = (tabName == "Combat")
-	flyPage.Visible = (tabName == "Fly")
-	systemPage.Visible = (tabName == "System")
+	ui.combatPage.Visible = (tabName == "Combat")
+	ui.flyPage.Visible = (tabName == "Fly")
+	ui.systemPage.Visible = (tabName == "System")
 
 	local tabs = {
-		Combat = tabCombatBtn,
-		Fly = tabFlyBtn,
-		System = tabSystemBtn,
+		Combat = ui.tabCombatBtn,
+		Fly = ui.tabFlyBtn,
+		System = ui.tabSystemBtn,
 	}
 	for name, btn in pairs(tabs) do
 		if name == tabName then
@@ -1420,15 +1605,15 @@ end
 -- ==========================================
 local function updateFloatStroke()
 	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or (autoSkipMode ~= "Off") or isFlyFollow or isChainAll or isRapidFire or isInstantReload or isAutoReplay then
-		floatStroke.Color = Color3.fromRGB(45, 175, 85)
+		ui.floatStroke.Color = Color3.fromRGB(45, 175, 85)
 	else
-		floatStroke.Color = Color3.fromRGB(175, 55, 55)
+		ui.floatStroke.Color = Color3.fromRGB(175, 55, 55)
 	end
 end
 
 local function updateSpeedUi()
-	speedDisplay.Text = string.format("⚡ ความเร็วบิน: %d | %s", flySpeed, getSpeedLevelText(flySpeed))
-	for presetVal, btn in pairs(presetBtns) do
+	ui.speedDisplay.Text = string.format("⚡ ความเร็วบิน: %d | %s", flySpeed, getSpeedLevelText(flySpeed))
+	for presetVal, btn in pairs(ui.presetBtns) do
 		if presetVal == flySpeed then
 			btn.BackgroundColor3 = Color3.fromRGB(50, 120, 225)
 			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -1447,10 +1632,10 @@ end
 
 local function updatePriorityUi()
 	local map = {
-		BaseNearest = prioBaseBtn,
-		BossFirst = prioBossBtn,
-		NormalFirst = prioNormBtn,
-		Nearest = prioNearBtn,
+		BaseNearest = ui.prioBaseBtn,
+		BossFirst = ui.prioBossBtn,
+		NormalFirst = ui.prioNormBtn,
+		Nearest = ui.prioNearBtn,
 	}
 	for mode, btn in pairs(map) do
 		if mode == targetPriority then
@@ -1505,14 +1690,14 @@ local function setFlyState(enabled)
 	local _, hum, hrp = getCharParts()
 
 	if isFlying then
-		flyToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 80)
-		flyToggleBtn.Text = "✈️ บิน: เปิด [F]"
+		ui.flyToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 80)
+		ui.flyToggleBtn.Text = "✈️ บิน: เปิด [F]"
 		if hrp and hum then
 			attachBodyMovers(hrp, hum)
 		end
 	else
-		flyToggleBtn.BackgroundColor3 = Color3.fromRGB(175, 55, 55)
-		flyToggleBtn.Text = "✈️ บิน: ปิด [F]"
+		ui.flyToggleBtn.BackgroundColor3 = Color3.fromRGB(175, 55, 55)
+		ui.flyToggleBtn.Text = "✈️ บิน: ปิด [F]"
 		destroyBodyMovers()
 		if hum then
 			hum.PlatformStand = false
@@ -1540,11 +1725,11 @@ end
 local function setAutoShootState(enabled)
 	isAutoShoot = enabled
 	if isAutoShoot then
-		shootToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 80)
-		shootToggleBtn.Text = "🔫 ยิงออโต้: เปิด [G]"
+		ui.shootToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 80)
+		ui.shootToggleBtn.Text = "🔫 ยิงออโต้: เปิด [G]"
 	else
-		shootToggleBtn.BackgroundColor3 = Color3.fromRGB(175, 55, 55)
-		shootToggleBtn.Text = "🔫 ยิงออโต้: ปิด [G]"
+		ui.shootToggleBtn.BackgroundColor3 = Color3.fromRGB(175, 55, 55)
+		ui.shootToggleBtn.Text = "🔫 ยิงออโต้: ปิด [G]"
 		stopAutoBlaster()
 	end
 	updateFloatStroke()
@@ -1554,14 +1739,14 @@ end
 local function setAimLockState(enabled)
 	isAimLock = enabled
 	if isAimLock then
-		aimToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 210)
-		aimToggleBtn.Text = "🎯 ล็อกมอน: เปิด"
+		ui.aimToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 210)
+		ui.aimToggleBtn.Text = "🎯 ล็อกมอน: เปิด"
 	else
-		aimToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		aimToggleBtn.Text = "🎯 ล็อกมอน: ปิด"
+		ui.aimToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.aimToggleBtn.Text = "🎯 ล็อกมอน: ปิด"
 		currentTargetModel = nil
 		currentAimPart = nil
-		targetDisplay.Text = "🎯 เป้าหมาย: ยังไม่เปิดล็อก"
+		ui.targetDisplay.Text = "🎯 เป้าหมาย: ยังไม่เปิดล็อก"
 	end
 	saveConfig()
 end
@@ -1570,11 +1755,11 @@ local function setWallbangState(enabled)
 	isWallbang = enabled
 	syncBlasterHooks()
 	if isWallbang then
-		wallbangBtn.BackgroundColor3 = Color3.fromRGB(165, 75, 195)
-		wallbangBtn.Text = "🧱 ยิงทะลุกำแพง: เปิด"
+		ui.wallbangBtn.BackgroundColor3 = Color3.fromRGB(165, 75, 195)
+		ui.wallbangBtn.Text = "🧱 ยิงทะลุกำแพง: เปิด"
 	else
-		wallbangBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		wallbangBtn.Text = "🧱 ยิงทะลุกำแพง: ปิด"
+		ui.wallbangBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.wallbangBtn.Text = "🧱 ยิงทะลุกำแพง: ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1583,14 +1768,14 @@ end
 local function setAutoSkipMode(mode)
 	autoSkipMode = mode
 	if autoSkipMode == "Clear" then
-		autoSkipBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 110)
-		autoSkipBtn.Text = "⏭️ ข้ามเวฟ: หลังหมดมอน"
+		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 110)
+		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: หลังหมดมอน"
 	elseif autoSkipMode == "Stack7" then
-		autoSkipBtn.BackgroundColor3 = Color3.fromRGB(195, 125, 30)
-		autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ซ้อน 7 เวฟ"
+		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(195, 125, 30)
+		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ซ้อน 7 เวฟ"
 	else
-		autoSkipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ปิด"
+		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1609,13 +1794,13 @@ end
 local function setFlyFollowState(enabled)
 	isFlyFollow = enabled
 	if isFlyFollow then
-		followToggleBtn.BackgroundColor3 = Color3.fromRGB(25, 145, 165)
-		followToggleBtn.Text = "🚁 บินตามมอน: เปิด"
+		ui.followToggleBtn.BackgroundColor3 = Color3.fromRGB(25, 145, 165)
+		ui.followToggleBtn.Text = "🚁 บินตามมอน: เปิด"
 		if not isFlying then setFlyState(true) end
 		if not isAimLock then setAimLockState(true) end
 	else
-		followToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		followToggleBtn.Text = "🚁 บินตามมอน: ปิด"
+		ui.followToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.followToggleBtn.Text = "🚁 บินตามมอน: ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1623,24 +1808,30 @@ end
 
 local function setFollowDist(val)
 	followDist = math.clamp(math.floor(val), MIN_FOLLOW_DIST, MAX_FOLLOW_DIST)
-	followDistLabel.Text = tostring(followDist) .. "m"
+	ui.followDistLabel.Text = tostring(followDist) .. "m"
 	saveConfig()
 end
 
 local function setFollowHeight(val)
 	followHeight = math.clamp(math.floor(val), MIN_FOLLOW_HEIGHT, MAX_FOLLOW_HEIGHT)
-	followHeightLabel.Text = tostring(followHeight) .. "m"
+	ui.followHeightLabel.Text = tostring(followHeight) .. "m"
 	saveConfig()
 end
 
 local function setRapidFireState(enabled)
 	isRapidFire = enabled
+	syncBlasterHooks()
+	local ab = getActiveBlaster()
 	if isRapidFire then
-		rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(215, 105, 30)
-		rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): เปิด"
+		ui.rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(215, 105, 30)
+		ui.rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): เปิด"
+		if ab and ab.blaster then
+			applyRapidRofToBlaster(ab.blaster, true)
+		end
 	else
-		rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): ปิด"
+		ui.rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): ปิด"
+		restoreAllRateOfFire()
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1648,25 +1839,90 @@ end
 
 local function setRapidMult(val)
 	rapidMult = math.clamp(math.floor(val), MIN_RAPID, MAX_RAPID)
-	rapidMultLabel.Text = tostring(rapidMult) .. "x"
+	ui.rapidMultLabel.Text = tostring(rapidMult) .. "x"
 	saveConfig()
 end
 
 local function setInstantReloadState(enabled)
 	isInstantReload = enabled
+	syncBlasterHooks()
 	local ab = getActiveBlaster()
 	if isInstantReload then
-		instantReloadBtn.BackgroundColor3 = Color3.fromRGB(220, 150, 35)
-		instantReloadBtn.Text = "⚡ รีโหลดทันที: เปิด"
+		ui.instantReloadBtn.BackgroundColor3 = Color3.fromRGB(220, 150, 35)
+		ui.instantReloadBtn.Text = "⚡ รีโหลดทันที: เปิด"
 		if ab and ab.blaster then
 			applyInstantReloadToBlaster(ab.blaster, true)
 		end
 	else
-		instantReloadBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		instantReloadBtn.Text = "⚡ รีโหลดทันที: ปิด"
+		ui.instantReloadBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.instantReloadBtn.Text = "⚡ รีโหลดทันที: ปิด"
 		restoreAllReloadTimes()
 	end
 	updateFloatStroke()
+	saveConfig()
+end
+
+local function setNoSpreadState(enabled)
+	isNoSpread = enabled
+	local ab = getActiveBlaster()
+	if isNoSpread then
+		ui.noSpreadBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 125)
+		ui.noSpreadBtn.Text = "🎯 ไม่กระจาย: เปิด"
+		if ab and ab.blaster then
+			applyNoSpreadToBlaster(ab.blaster, true)
+		end
+	else
+		ui.noSpreadBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.noSpreadBtn.Text = "🎯 ไม่กระจาย: ปิด"
+		restoreAllSpreads()
+	end
+	saveConfig()
+end
+
+local function setNoRecoilState(enabled)
+	isNoRecoil = enabled
+	syncBlasterHooks()
+	local ab = getActiveBlaster()
+	if isNoRecoil then
+		ui.noRecoilBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 125)
+		ui.noRecoilBtn.Text = "🔫 ลดแรงดีด: เปิด"
+		if ab and ab.blaster then
+			applyNoRecoilToBlaster(ab.blaster, true)
+		end
+	else
+		ui.noRecoilBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.noRecoilBtn.Text = "🔫 ลดแรงดีด: ปิด"
+		restoreAllRecoils()
+	end
+	saveConfig()
+end
+
+local function setMultishotState(enabled)
+	isMultishot = enabled
+	local ab = getActiveBlaster()
+	if isMultishot then
+		ui.multishotBtn.BackgroundColor3 = Color3.fromRGB(185, 95, 45)
+		ui.multishotBtn.Text = "💥 ยิงหลายนัด: เปิด"
+		if ab and ab.blaster then
+			applyMultishotToBlaster(ab.blaster, true)
+		end
+	else
+		ui.multishotBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.multishotBtn.Text = "💥 ยิงหลายนัด: ปิด"
+		restoreAllMultishots()
+	end
+	saveConfig()
+end
+
+local function setMultishotCount(val)
+	multishotCount = math.clamp(math.floor(val), MULTISHOT_CFG.min, MULTISHOT_CFG.max)
+	ui.multishotCountLabel.Text = tostring(multishotCount) .. " นัด"
+	if isMultishot then
+		local ab = getActiveBlaster()
+		if ab and ab.blaster then
+			applyMultishotToBlaster(ab.blaster, true)
+		end
+	end
 	saveConfig()
 end
 
@@ -1674,11 +1930,11 @@ local function setChainAllState(enabled)
 	isChainAll = enabled
 	syncBlasterHooks()
 	if isChainAll then
-		chainAllBtn.BackgroundColor3 = Color3.fromRGB(30, 145, 195)
-		chainAllBtn.Text = "⚡ ชิ่งทุกตัว (330): เปิด"
+		ui.chainAllBtn.BackgroundColor3 = Color3.fromRGB(30, 145, 195)
+		ui.chainAllBtn.Text = "⚡ ชิ่งทุกตัว (330): เปิด"
 	else
-		chainAllBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		chainAllBtn.Text = "⚡ ชิ่งทุกตัว (330): ปิด"
+		ui.chainAllBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.chainAllBtn.Text = "⚡ ชิ่งทุกตัว (330): ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1687,11 +1943,11 @@ end
 local function setAutoReplayState(enabled)
 	isAutoReplay = enabled
 	if isAutoReplay then
-		autoReplayBtn.BackgroundColor3 = Color3.fromRGB(50, 155, 95)
-		autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): เปิด"
+		ui.autoReplayBtn.BackgroundColor3 = Color3.fromRGB(50, 155, 95)
+		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): เปิด"
 	else
-		autoReplayBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด"
+		ui.autoReplayBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -1724,8 +1980,8 @@ end
 local function setAntiAfkState(enabled)
 	isAntiAfk = enabled
 	if isAntiAfk then
-		antiAfkBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 120)
-		antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): เปิด"
+		ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 120)
+		ui.antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): เปิด"
 		if not antiAfkConn and player and player.Idled then
 			antiAfkConn = player.Idled:Connect(pulseAntiAfk)
 		end
@@ -1741,8 +1997,8 @@ local function setAntiAfkState(enabled)
 		end
 		pulseAntiAfk()
 	else
-		antiAfkBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): ปิด"
+		ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): ปิด"
 		if antiAfkConn then
 			pcall(function() antiAfkConn:Disconnect() end)
 			antiAfkConn = nil
@@ -1756,12 +2012,12 @@ local function setHitboxState(enabled)
 	isHitboxExpand = enabled
 	syncBlasterHooks()
 	if isHitboxExpand then
-		hitboxToggleBtn.BackgroundColor3 = Color3.fromRGB(205, 65, 65)
-		hitboxToggleBtn.Text = "📦 Hitbox มอน: เปิด"
+		ui.hitboxToggleBtn.BackgroundColor3 = Color3.fromRGB(205, 65, 65)
+		ui.hitboxToggleBtn.Text = "📦 Hitbox มอน: เปิด"
 		syncMonsterHitboxes()
 	else
-		hitboxToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		hitboxToggleBtn.Text = "📦 Hitbox มอน: ปิด"
+		ui.hitboxToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.hitboxToggleBtn.Text = "📦 Hitbox มอน: ปิด"
 		clearAllHitboxes()
 	end
 	updateFloatStroke()
@@ -1770,7 +2026,7 @@ end
 
 local function setHitboxSize(val)
 	hitboxSize = math.clamp(math.floor(val), MIN_HITBOX, MAX_HITBOX)
-	hitboxSizeLabel.Text = tostring(hitboxSize)
+	ui.hitboxSizeLabel.Text = tostring(hitboxSize)
 	if isHitboxExpand then
 		syncMonsterHitboxes()
 	end
@@ -1787,11 +2043,11 @@ end
 
 local function updateNoclipUi()
 	if isNoclip then
-		noclipBtn.BackgroundColor3 = Color3.fromRGB(185, 100, 35)
-		noclipBtn.Text = "👻 บินทะลุกำแพง (Noclip): เปิด"
+		ui.noclipBtn.BackgroundColor3 = Color3.fromRGB(185, 100, 35)
+		ui.noclipBtn.Text = "👻 บินทะลุกำแพง (Noclip): เปิด"
 	else
-		noclipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		noclipBtn.Text = "👻 บินทะลุกำแพง (Noclip): ปิด"
+		ui.noclipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		ui.noclipBtn.Text = "👻 บินทะลุกำแพง (Noclip): ปิด"
 		restoreNoclip()
 	end
 	saveConfig()
@@ -1806,6 +2062,7 @@ local function applyConfigTable(cfg)
 		if type(cfg.followDist) == "number" then setFollowDist(cfg.followDist) end
 		if type(cfg.followHeight) == "number" then setFollowHeight(cfg.followHeight) end
 		if type(cfg.rapidMult) == "number" then setRapidMult(cfg.rapidMult) end
+		if type(cfg.multishotCount) == "number" then setMultishotCount(cfg.multishotCount) end
 		if type(cfg.hitboxSize) == "number" then setHitboxSize(cfg.hitboxSize) end
 		if type(cfg.targetPriority) == "string" then
 			targetPriority = cfg.targetPriority
@@ -1818,6 +2075,9 @@ local function applyConfigTable(cfg)
 		if type(cfg.isChainAll) == "boolean" then setChainAllState(cfg.isChainAll) end
 		if type(cfg.isRapidFire) == "boolean" then setRapidFireState(cfg.isRapidFire) end
 		if type(cfg.isInstantReload) == "boolean" then setInstantReloadState(cfg.isInstantReload) end
+		if type(cfg.isNoSpread) == "boolean" then setNoSpreadState(cfg.isNoSpread) end
+		if type(cfg.isNoRecoil) == "boolean" then setNoRecoilState(cfg.isNoRecoil) end
+		if type(cfg.isMultishot) == "boolean" then setMultishotState(cfg.isMultishot) end
 		if type(cfg.isAutoReplay) == "boolean" then setAutoReplayState(cfg.isAutoReplay) end
 		if type(cfg.isAntiAfk) == "boolean" then setAntiAfkState(cfg.isAntiAfk) end
 		if type(cfg.isAimLock) == "boolean" then setAimLockState(cfg.isAimLock) end
@@ -1825,10 +2085,10 @@ local function applyConfigTable(cfg)
 		if type(cfg.isFlying) == "boolean" then setFlyState(cfg.isFlying) end
 		if type(cfg.isAutoShoot) == "boolean" then setAutoShootState(cfg.isAutoShoot) end
 		if type(cfg.mainPos) == "table" and #cfg.mainPos == 4 then
-			mainFrame.Position = UDim2.new(cfg.mainPos[1], cfg.mainPos[2], cfg.mainPos[3], cfg.mainPos[4])
+			ui.mainFrame.Position = UDim2.new(cfg.mainPos[1], cfg.mainPos[2], cfg.mainPos[3], cfg.mainPos[4])
 		end
 		if type(cfg.floatPos) == "table" and #cfg.floatPos == 4 then
-			floatBtn.Position = UDim2.new(cfg.floatPos[1], cfg.floatPos[2], cfg.floatPos[3], cfg.floatPos[4])
+			ui.floatBtn.Position = UDim2.new(cfg.floatPos[1], cfg.floatPos[2], cfg.floatPos[3], cfg.floatPos[4])
 		end
 	end)
 	suppressSave = false
@@ -1858,8 +2118,12 @@ local function resetConfig()
 		isNoclip = false,
 		autoSkipMode = "Off",
 		isRapidFire = false,
-		rapidMult = 6,
+		rapidMult = 20,
 		isInstantReload = false,
+		isNoSpread = false,
+		isNoRecoil = false,
+		isMultishot = false,
+		multishotCount = 8,
 		isFlyFollow = false,
 		followDist = 25,
 		followHeight = 15,
@@ -1875,47 +2139,53 @@ local function resetConfig()
 end
 
 -- เชื่อมต่อปุ่มแท็บและปุ่มควบคุม
-tabCombatBtn.MouseButton1Click:Connect(function() selectTab("Combat") end)
-tabFlyBtn.MouseButton1Click:Connect(function() selectTab("Fly") end)
-tabSystemBtn.MouseButton1Click:Connect(function() selectTab("System") end)
+ui.tabCombatBtn.MouseButton1Click:Connect(function() selectTab("Combat") end)
+ui.tabFlyBtn.MouseButton1Click:Connect(function() selectTab("Fly") end)
+ui.tabSystemBtn.MouseButton1Click:Connect(function() selectTab("System") end)
 
-flyToggleBtn.MouseButton1Click:Connect(function() setFlyState(not isFlying) end)
-shootToggleBtn.MouseButton1Click:Connect(function() setAutoShootState(not isAutoShoot) end)
+ui.flyToggleBtn.MouseButton1Click:Connect(function() setFlyState(not isFlying) end)
+ui.shootToggleBtn.MouseButton1Click:Connect(function() setAutoShootState(not isAutoShoot) end)
 
-aimToggleBtn.MouseButton1Click:Connect(function() setAimLockState(not isAimLock) end)
-wallbangBtn.MouseButton1Click:Connect(function() setWallbangState(not isWallbang) end)
-rapidToggleBtn.MouseButton1Click:Connect(function() setRapidFireState(not isRapidFire) end)
-minusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult - RAPID_STEP) end)
-plusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult + RAPID_STEP) end)
-chainAllBtn.MouseButton1Click:Connect(function() setChainAllState(not isChainAll) end)
-instantReloadBtn.MouseButton1Click:Connect(function() setInstantReloadState(not isInstantReload) end)
-hitboxToggleBtn.MouseButton1Click:Connect(function() setHitboxState(not isHitboxExpand) end)
-minusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize - HITBOX_STEP) end)
-plusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize + HITBOX_STEP) end)
-prioBaseBtn.MouseButton1Click:Connect(function() targetPriority = "BaseNearest"; updatePriorityUi(); saveConfig() end)
-prioBossBtn.MouseButton1Click:Connect(function() targetPriority = "BossFirst"; updatePriorityUi(); saveConfig() end)
-prioNormBtn.MouseButton1Click:Connect(function() targetPriority = "NormalFirst"; updatePriorityUi(); saveConfig() end)
-prioNearBtn.MouseButton1Click:Connect(function() targetPriority = "Nearest"; updatePriorityUi(); saveConfig() end)
+ui.aimToggleBtn.MouseButton1Click:Connect(function() setAimLockState(not isAimLock) end)
+ui.wallbangBtn.MouseButton1Click:Connect(function() setWallbangState(not isWallbang) end)
+ui.rapidToggleBtn.MouseButton1Click:Connect(function() setRapidFireState(not isRapidFire) end)
+ui.minusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult - RAPID_STEP) end)
+ui.rapidMultLabel.MouseButton1Click:Connect(function() setRapidMult(rapidMult >= MAX_RAPID and 20 or MAX_RAPID) end)
+ui.plusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult + RAPID_STEP) end)
+ui.chainAllBtn.MouseButton1Click:Connect(function() setChainAllState(not isChainAll) end)
+ui.instantReloadBtn.MouseButton1Click:Connect(function() setInstantReloadState(not isInstantReload) end)
+ui.noSpreadBtn.MouseButton1Click:Connect(function() setNoSpreadState(not isNoSpread) end)
+ui.noRecoilBtn.MouseButton1Click:Connect(function() setNoRecoilState(not isNoRecoil) end)
+ui.multishotBtn.MouseButton1Click:Connect(function() setMultishotState(not isMultishot) end)
+ui.minusMultishotBtn.MouseButton1Click:Connect(function() setMultishotCount(multishotCount - MULTISHOT_CFG.step) end)
+ui.plusMultishotBtn.MouseButton1Click:Connect(function() setMultishotCount(multishotCount + MULTISHOT_CFG.step) end)
+ui.hitboxToggleBtn.MouseButton1Click:Connect(function() setHitboxState(not isHitboxExpand) end)
+ui.minusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize - HITBOX_STEP) end)
+ui.plusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize + HITBOX_STEP) end)
+ui.prioBaseBtn.MouseButton1Click:Connect(function() targetPriority = "BaseNearest"; updatePriorityUi(); saveConfig() end)
+ui.prioBossBtn.MouseButton1Click:Connect(function() targetPriority = "BossFirst"; updatePriorityUi(); saveConfig() end)
+ui.prioNormBtn.MouseButton1Click:Connect(function() targetPriority = "NormalFirst"; updatePriorityUi(); saveConfig() end)
+ui.prioNearBtn.MouseButton1Click:Connect(function() targetPriority = "Nearest"; updatePriorityUi(); saveConfig() end)
 
-noclipBtn.MouseButton1Click:Connect(function() isNoclip = not isNoclip; updateNoclipUi() end)
-followToggleBtn.MouseButton1Click:Connect(function() setFlyFollowState(not isFlyFollow) end)
-minusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist - FOLLOW_DIST_STEP) end)
-plusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist + FOLLOW_DIST_STEP) end)
-minusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight - FOLLOW_HEIGHT_STEP) end)
-plusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight + FOLLOW_HEIGHT_STEP) end)
-for presetVal, btn in pairs(presetBtns) do
+ui.noclipBtn.MouseButton1Click:Connect(function() isNoclip = not isNoclip; updateNoclipUi() end)
+ui.followToggleBtn.MouseButton1Click:Connect(function() setFlyFollowState(not isFlyFollow) end)
+ui.minusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist - FOLLOW_DIST_STEP) end)
+ui.plusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist + FOLLOW_DIST_STEP) end)
+ui.minusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight - FOLLOW_HEIGHT_STEP) end)
+ui.plusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight + FOLLOW_HEIGHT_STEP) end)
+for presetVal, btn in pairs(ui.presetBtns) do
 	btn.MouseButton1Click:Connect(function() setFlySpeed(presetVal) end)
 end
-minusSpeedBtn.MouseButton1Click:Connect(function() setFlySpeed(flySpeed - SPEED_STEP) end)
-plusSpeedBtn.MouseButton1Click:Connect(function() setFlySpeed(flySpeed + SPEED_STEP) end)
-downHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(-HEIGHT_STEP) end)
-upHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(HEIGHT_STEP) end)
+ui.minusSpeedBtn.MouseButton1Click:Connect(function() setFlySpeed(flySpeed - SPEED_STEP) end)
+ui.plusSpeedBtn.MouseButton1Click:Connect(function() setFlySpeed(flySpeed + SPEED_STEP) end)
+ui.downHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(-HEIGHT_STEP) end)
+ui.upHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(HEIGHT_STEP) end)
 
-autoSkipBtn.MouseButton1Click:Connect(cycleAutoSkipMode)
-autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
-antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
-saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
-resetConfigBtn.MouseButton1Click:Connect(resetConfig)
+ui.autoSkipBtn.MouseButton1Click:Connect(cycleAutoSkipMode)
+ui.autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
+ui.antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
+ui.saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
+ui.resetConfigBtn.MouseButton1Click:Connect(resetConfig)
 
 -- ระบบลากหน้าต่างและปุ่มลอย
 local function enableDrag(handle, target, onClickOnly)
@@ -1957,12 +2227,12 @@ local function enableDrag(handle, target, onClickOnly)
 end
 
 local function toggleMenu()
-	mainFrame.Visible = not mainFrame.Visible
+	ui.mainFrame.Visible = not ui.mainFrame.Visible
 end
 
-closeBtn.MouseButton1Click:Connect(toggleMenu)
-enableDrag(topBar, mainFrame)
-enableDrag(floatBtn, floatBtn, toggleMenu)
+ui.closeBtn.MouseButton1Click:Connect(toggleMenu)
+enableDrag(ui.topBar, ui.mainFrame)
+enableDrag(ui.floatBtn, ui.floatBtn, toggleMenu)
 
 -- คีย์ลัด F (บิน) และ G (ยิงอัตโนมัติ)
 table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
@@ -2035,28 +2305,66 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		pulseAntiAfk()
 	end
 
-	-- รีโหลดกระสุนทันที + ซิงก์สถานะเมื่อเปิด Instant Reload
-	if isInstantReload then
-		local ab = getActiveBlaster()
-		if ab and ab.equipped and ab.blaster then
-			applyInstantReloadToBlaster(ab.blaster, true)
-			local serverAmmo = tonumber(ab.blaster:GetAttribute("_ammo"))
-			local serverReloading = (ab.blaster:GetAttribute("_reloading") == true)
-			if typeof(serverAmmo) == "number" then
-				if not serverReloading and serverAmmo > 0 then
-					if ab.reloading then
-						ab.reloading = false
-						ab.ammo = serverAmmo
-						if ab.guiController then
-							pcall(function()
-								ab.guiController:setReloading(false)
-								ab.guiController:setAmmo(serverAmmo)
-							end)
-						end
+	-- รีโหลดกระสุนทันที + Boost RateOfFire + ซิงก์สถานะหลังรีโหลดให้ยิงได้ทันที
+	local activeAb = getActiveBlaster()
+	if activeAb and activeAb.equipped and activeAb.blaster then
+		if isRapidFire then
+			applyRapidRofToBlaster(activeAb.blaster, true)
+		end
+		if isInstantReload then
+			applyInstantReloadToBlaster(activeAb.blaster, true)
+		end
+		if isNoSpread then
+			applyNoSpreadToBlaster(activeAb.blaster, true)
+		end
+		if isNoRecoil then
+			applyNoRecoilToBlaster(activeAb.blaster, true)
+		end
+		if isMultishot then
+			applyMultishotToBlaster(activeAb.blaster, true)
+		end
+
+		local serverAmmo = tonumber(activeAb.blaster:GetAttribute("_ammo"))
+		local serverReloading = (activeAb.blaster:GetAttribute("_reloading") == true)
+		if typeof(serverAmmo) == "number" then
+			if serverReloading or serverAmmo <= 0 then
+				waitingServerReload = true
+				if isInstantReload then
+					-- กันปืนฝั่ง client ยิงกระสุนหลอกทิ้งระหว่างเซิร์ฟเวอร์กำลังรีโหลด และไม่สแปม Reload ซ้ำ
+					activeAb.ammo = 0
+					if not serverReloading and serverAmmo <= 0 then
+						safeTriggerReload(activeAb, now)
 					end
-				elseif serverAmmo <= 0 and not serverReloading and not ab.reloading then
-					if type(ab.reload) == "function" then
-						pcall(function() ab:reload() end)
+					if serverReloading then
+						activeAb.reloading = true
+					end
+				end
+			else
+				-- ซิงก์กระสุนให้ตรงกับเซิร์ฟเวอร์ตลอด และทันทีที่รีโหลดเสร็จปลดล็อกให้ยิงได้ทันที
+				if (isRapidFire or isInstantReload) and activeAb.ammo ~= serverAmmo then
+					activeAb.ammo = serverAmmo
+					if activeAb.guiController and type(activeAb.guiController.setAmmo) == "function" then
+						pcall(function() activeAb.guiController:setAmmo(serverAmmo) end)
+					end
+				end
+				if waitingServerReload or activeAb.reloading or (isInstantReload and activeAb.ammo <= 0) then
+					waitingServerReload = false
+					activeAb.reloading = false
+					activeAb.reloadTask = nil
+					activeAb.ammo = serverAmmo
+					activeAb.naechsterSchuss = 0
+					lastRapidAt = 0
+					lastChainAt = 0
+					if activeAb.guiController then
+						pcall(function()
+							activeAb.guiController:setReloading(false)
+							activeAb.guiController:setAmmo(serverAmmo)
+						end)
+					end
+					if activeAb.activated and not activeAb.shooting and type(activeAb.startShooting) == "function" then
+						task.spawn(function()
+							pcall(function() activeAb:startShooting() end)
+						end)
 					end
 				end
 			end
@@ -2067,15 +2375,15 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	if shouldUpdateUi then
 		lastUiUpdate = now
 		if hrp then
-			heightDisplay.Text = string.format("📐 ความสูง (Y): %d Studs", math.floor(hrp.Position.Y + 0.5))
+			ui.heightDisplay.Text = string.format("📐 ความสูง (Y): %d Studs", math.floor(hrp.Position.Y + 0.5))
 		else
-			heightDisplay.Text = "📐 ความสูง (Y): - Studs"
+			ui.heightDisplay.Text = "📐 ความสูง (Y): - Studs"
 		end
 		local wNum = workspace:GetAttribute("RundeWelle") or "-"
 		local wState = workspace:GetAttribute("RundeZustand") or "Lobby"
 		local alive = countAliveMonsters()
 		local gongReady = (workspace:GetAttribute("RundeGongStumm") == false) and " | กดฆ้องได้" or ""
-		waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s", tostring(wNum), tostring(wState), alive, gongReady)
+		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s", tostring(wNum), tostring(wState), alive, gongReady)
 	end
 
 	local canWallbangTarget = false
@@ -2107,14 +2415,14 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 						statusTag = picked.canWallbangHit and " [ทะลุ]" or " [บัง]"
 					end
 					local baseTxt = picked.baseDist < 1e6 and string.format(" | ฐาน:%dm", math.floor(picked.baseDist)) or ""
-					targetDisplay.Text = string.format("🎯 %s %s (%dm%s)%s", tag, picked.model.Name, math.floor(picked.dist), baseTxt, statusTag)
+					ui.targetDisplay.Text = string.format("🎯 %s %s (%dm%s)%s", tag, picked.model.Name, math.floor(picked.dist), baseTxt, statusTag)
 				end
 			else
 				currentTargetModel = nil
 				currentAimPart = nil
 				currentTargetHasLoS = false
 				if shouldUpdateUi then
-					targetDisplay.Text = "🎯 เป้าหมาย: ไม่พบมอนสเตอร์"
+					ui.targetDisplay.Text = "🎯 เป้าหมาย: ไม่พบมอนสเตอร์"
 				end
 			end
 		end
@@ -2137,19 +2445,36 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		end
 
 		if canFireNow and targetReady then
-			if ab.ammo == 0 and not ab.reloading and type(ab.reload) == "function" then
-				pcall(function() ab:reload() end)
-			elseif not ab.activated and type(ab.activate) == "function" then
-				weActivatedBlaster = true
-				pcall(function() ab:activate() end)
+			local sAmmo = ab.blaster and tonumber(ab.blaster:GetAttribute("_ammo"))
+			local sRel = ab.blaster and (ab.blaster:GetAttribute("_reloading") == true)
+			if sRel or (typeof(sAmmo) == "number" and sAmmo <= 0) or ab.ammo <= 0 then
+				if not sRel then
+					safeTriggerReload(ab, now)
+				end
+			else
+				if ab.reloading and not sRel then
+					ab.reloading = false
+					if typeof(sAmmo) == "number" then
+						ab.ammo = sAmmo
+					end
+					ab.naechsterSchuss = 0
+				end
+				if not ab.activated and type(ab.activate) == "function" then
+					weActivatedBlaster = true
+					pcall(function() ab:activate() end)
+				elseif ab.activated and not ab.shooting and type(ab.startShooting) == "function" then
+					task.spawn(function()
+						pcall(function() ab:startShooting() end)
+					end)
+				end
 			end
 		else
 			stopAutoBlaster()
 		end
 	end
 
-	-- โหมดยิงรัว (Rapid Fire)
-	if isRapidFire and (now - lastRapidAt >= 0.10) and realShootRemote then
+	-- โหมดยิงรัวสูงสุด (Max Rapid Fire)
+	if isRapidFire and (now - lastRapidAt >= 0.015) and realShootRemote then
 		local ab = getActiveBlaster()
 		if hum and hum.Health > 0 and ab and ab.equipped and ab.blaster and (ab.activated or isAutoShoot) then
 			local wantFire = ab.activated
@@ -2167,13 +2492,18 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 
 			if wantFire then
 				local serverAmmo = tonumber(ab.blaster:GetAttribute("_ammo"))
+				local serverReloading = (ab.blaster:GetAttribute("_reloading") == true)
 				if serverAmmo == nil then serverAmmo = ab.ammo or 0 end
 
-				if serverAmmo <= 0 then
-					if not ab.reloading and type(ab.reload) == "function" then
-						pcall(function() ab:reload() end)
+				if serverReloading then
+					-- รอเซิร์ฟเวอร์รีโหลดเสร็จแล้วปลดล็อกทันทีข้างบน
+				elseif serverAmmo <= 0 then
+					safeTriggerReload(ab, now)
+				elseif cam then
+					if ab.reloading then
+						ab.reloading = false
+						ab.ammo = serverAmmo
 					end
-				elseif not ab.reloading and cam then
 					local targetHum, fireCf = nil, cam.CFrame
 					if isAimLock and currentTargetModel and currentAimPart then
 						local originPos = cam.CFrame.Position
@@ -2209,17 +2539,19 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 					if targetHum then
 						lastRapidAt = now
 						local burstCount = math.min(rapidMult, serverAmmo)
-						local baseT = workspace:GetServerTimeNow() - 0.005
+						local startTs, stepTs = getBurstStepParams(burstCount)
 						local aimingNow = (ab.aiming == true)
+						local lastBurstTs = startTs
 						for i = 1, burstCount do
-							realShootRemote:FireServer(baseT - (i - 1) * 0.002, ab.blaster, fireCf, { ["1"] = targetHum }, aimingNow)
+							lastBurstTs = nextMonotonicServerTs(startTs + (i - 1) * stepTs)
+							realShootRemote:FireServer(lastBurstTs, ab.blaster, fireCf, { ["1"] = targetHum }, aimingNow)
 						end
 						if isChainAll then
 							local remainBudget = math.max(0, serverAmmo - burstCount)
 							if remainBudget > 0 then
 								local hitMap = { [targetHum] = true }
 								local pPos = targetHum.Parent and getAimPart(targetHum.Parent)
-								fireChainBurst(baseT - burstCount * 0.002, ab.blaster, fireCf.Position, hitMap, aimingNow, pPos and pPos.Position or fireCf.Position, remainBudget)
+								fireChainBurst(lastBurstTs, ab.blaster, fireCf.Position, hitMap, aimingNow, pPos and pPos.Position or fireCf.Position, remainBudget)
 							end
 						end
 						pcall(function() ab.viewModelController:playShootAnimation() end)
@@ -2233,15 +2565,15 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 									if ab.guiController and type(ab.guiController.setAmmo) == "function" then
 										pcall(function() ab.guiController:setAmmo(remain) end)
 									end
-									if remain <= 0 and not ab.reloading and type(ab.reload) == "function" then
-										pcall(function() ab:reload() end)
+									if remain <= 0 then
+										safeTriggerReload(ab, os.clock())
 									end
 								end
 							end
 						end)
 					elseif isChainAll and hasAnyShootable then
 						lastRapidAt = now
-						fireChainBurst(workspace:GetServerTimeNow() - 0.005, ab.blaster, cam.CFrame.Position, nil, ab.aiming == true, cam.CFrame.Position, serverAmmo)
+						fireChainBurst(nextMonotonicServerTs(), ab.blaster, cam.CFrame.Position, nil, ab.aiming == true, cam.CFrame.Position, serverAmmo)
 					end
 				end
 			end
@@ -2353,11 +2685,18 @@ _G.__FlyScriptCleanup = function()
 	isChainAll = false
 	isRapidFire = false
 	isInstantReload = false
+	isNoSpread = false
+	isNoRecoil = false
+	isMultishot = false
 	isAutoReplay = false
 	setAntiAfkState(false)
 	syncBlasterHooks()
 	clearAllHitboxes()
 	restoreAllReloadTimes()
+	restoreAllRateOfFire()
+	restoreAllSpreads()
+	restoreAllRecoils()
+	restoreAllMultishots()
 	setAutoShootState(false)
 	setFlyState(false)
 	isNoclip = false
@@ -2375,6 +2714,9 @@ updatePriorityUi()
 selectTab("Combat")
 suppressSave = true
 setAntiAfkState(isAntiAfk)
+setNoSpreadState(isNoSpread)
+setNoRecoilState(isNoRecoil)
+setMultishotState(isMultishot)
 suppressSave = false
 local loadedCfg = loadConfig()
-print("[FlyCombatGui] Tabbed UI + InstantReload + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
+print("[FlyCombatGui] Tabbed UI + InstantReload + NoSpread + NoRecoil + Multishot + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
