@@ -1,6 +1,6 @@
 -- ========================================================
 -- 🕊️🎯 Fly & Auto Combat Hub (Zombie Castle Defense)
--- แบ่งหมวดหมู่ 3 หน้า (ยิง&เป้า / บิน&ตาม / ระบบ&เซฟ) + รีโหลดทันที + Save Config + Auto Replay
+-- แบ่งหมวดหมู่ 3 หน้า (ยิง&เป้า / บิน&ตาม / ระบบ&เซฟ) + รีโหลดทันที + Save Config + Auto Replay + Anti-AFK
 -- ========================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -10,6 +10,7 @@ local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local VirtualUser = game:GetService("VirtualUser")
 
 local player = Players.LocalPlayer
 
@@ -125,6 +126,7 @@ local isChainAll = false
 local isRapidFire = false
 local isInstantReload = false
 local isAutoReplay = false
+local isAntiAfk = true
 local targetPriority = "BaseNearest" -- "BaseNearest" | "BossFirst" | "NormalFirst" | "Nearest"
 local activeTab = "Combat" -- "Combat" | "Fly" | "System"
 
@@ -1298,20 +1300,21 @@ local upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10
 -- ==========================================
 -- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
 -- ==========================================
-local autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 4, 256, 30, Color3.fromRGB(48, 52, 65), 11)
-local autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 40, 256, 30, Color3.fromRGB(48, 52, 65), 11)
+local autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+local autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 35, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+local antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 68, 256, 28, Color3.fromRGB(45, 165, 120), 11)
 
-local saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 78, 170, 28, Color3.fromRGB(42, 74, 115), 10)
-local resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 78, 80, 28, Color3.fromRGB(70, 48, 52), 10)
+local saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 101, 170, 26, Color3.fromRGB(42, 74, 115), 10)
+local resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 101, 80, 26, Color3.fromRGB(70, 48, 52), 10)
 
 local sysInfoBox = Instance.new("TextLabel")
-sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• กด [F] = เปิด/ปิด บิน | กด [G] = เปิด/ปิด ยิงออโต้\n• ข้ามเวฟมี 3 แบบ: ปิด / หมดมอน / ซ้อน 7 เวฟ\n• การตั้งค่าทั้งหมดบันทึกอัตโนมัติลงไฟล์ JSON\n• กดปุ่มลอย 🕊️ เพื่อซ่อน/แสดงหน้าต่างเมนู"
-sysInfoBox.Position = UDim2.new(0, 10, 0, 114)
-sysInfoBox.Size = UDim2.new(0, 256, 0, 108)
+sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• กด [F] = เปิด/ปิด บิน | กด [G] = เปิด/ปิด ยิงออโต้\n• ข้ามเวฟมี 3 แบบ: ปิด / หมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันเตะ Idle 20 นาที + บันทึก JSON อัตโนมัติ\n• กดปุ่มลอย 🕊️ เพื่อซ่อน/แสดงหน้าต่างเมนู"
+sysInfoBox.Position = UDim2.new(0, 10, 0, 132)
+sysInfoBox.Size = UDim2.new(0, 256, 0, 92)
 sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
 sysInfoBox.Font = Enum.Font.Gotham
-sysInfoBox.TextSize = 10
+sysInfoBox.TextSize = 9
 sysInfoBox.TextWrapped = true
 sysInfoBox.TextXAlignment = Enum.TextXAlignment.Left
 sysInfoBox.TextYAlignment = Enum.TextYAlignment.Top
@@ -1320,7 +1323,7 @@ sysInfoBox.Parent = systemPage
 local siPad = Instance.new("UIPadding")
 siPad.PaddingLeft = UDim.new(0, 8)
 siPad.PaddingRight = UDim.new(0, 8)
-siPad.PaddingTop = UDim.new(0, 8)
+siPad.PaddingTop = UDim.new(0, 6)
 siPad.Parent = sysInfoBox
 local siCorner = Instance.new("UICorner")
 siCorner.CornerRadius = UDim.new(0, 6)
@@ -1362,6 +1365,7 @@ local function saveConfig(showFeedback)
 		followHeight = followHeight,
 		isChainAll = isChainAll,
 		isAutoReplay = isAutoReplay,
+		isAntiAfk = isAntiAfk,
 		targetPriority = targetPriority,
 		isHitboxExpand = isHitboxExpand,
 		hitboxSize = hitboxSize,
@@ -1693,6 +1697,61 @@ local function setAutoReplayState(enabled)
 	saveConfig()
 end
 
+local antiAfkConn = nil
+local disabledIdleConns = {}
+local lastAntiAfkPulse = 0
+
+local function pulseAntiAfk()
+	lastAntiAfkPulse = os.clock()
+	pcall(function()
+		local vu = VirtualUser or game:GetService("VirtualUser")
+		if vu then
+			vu:CaptureController()
+			vu:ClickButton2(Vector2.new())
+		end
+	end)
+end
+
+local function restoreIdleConnections()
+	for _, conn in ipairs(disabledIdleConns) do
+		pcall(function()
+			conn:Enable()
+		end)
+	end
+	table.clear(disabledIdleConns)
+end
+
+local function setAntiAfkState(enabled)
+	isAntiAfk = enabled
+	if isAntiAfk then
+		antiAfkBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 120)
+		antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): เปิด"
+		if not antiAfkConn and player and player.Idled then
+			antiAfkConn = player.Idled:Connect(pulseAntiAfk)
+		end
+		if type(getconnections) == "function" and player and player.Idled then
+			pcall(function()
+				for _, conn in ipairs(getconnections(player.Idled)) do
+					if conn.Enabled and conn.Function ~= pulseAntiAfk then
+						pcall(function() conn:Disable() end)
+						table.insert(disabledIdleConns, conn)
+					end
+				end
+			end)
+		end
+		pulseAntiAfk()
+	else
+		antiAfkBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		antiAfkBtn.Text = "🛡️ Anti-AFK (กันหลุด): ปิด"
+		if antiAfkConn then
+			pcall(function() antiAfkConn:Disconnect() end)
+			antiAfkConn = nil
+		end
+		restoreIdleConnections()
+	end
+	saveConfig()
+end
+
 local function setHitboxState(enabled)
 	isHitboxExpand = enabled
 	syncBlasterHooks()
@@ -1760,6 +1819,7 @@ local function applyConfigTable(cfg)
 		if type(cfg.isRapidFire) == "boolean" then setRapidFireState(cfg.isRapidFire) end
 		if type(cfg.isInstantReload) == "boolean" then setInstantReloadState(cfg.isInstantReload) end
 		if type(cfg.isAutoReplay) == "boolean" then setAutoReplayState(cfg.isAutoReplay) end
+		if type(cfg.isAntiAfk) == "boolean" then setAntiAfkState(cfg.isAntiAfk) end
 		if type(cfg.isAimLock) == "boolean" then setAimLockState(cfg.isAimLock) end
 		if type(cfg.isFlyFollow) == "boolean" then setFlyFollowState(cfg.isFlyFollow) end
 		if type(cfg.isFlying) == "boolean" then setFlyState(cfg.isFlying) end
@@ -1805,6 +1865,7 @@ local function resetConfig()
 		followHeight = 15,
 		isChainAll = false,
 		isAutoReplay = false,
+		isAntiAfk = true,
 		targetPriority = "BaseNearest",
 		isHitboxExpand = false,
 		hitboxSize = 14,
@@ -1852,6 +1913,7 @@ upHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(HEIGHT_STEP) end
 
 autoSkipBtn.MouseButton1Click:Connect(cycleAutoSkipMode)
 autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
+antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
 saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
 resetConfigBtn.MouseButton1Click:Connect(resetConfig)
 
@@ -1967,6 +2029,10 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	if isAutoReplay and (now - lastReplayCheck >= 1.0) then
 		lastReplayCheck = now
 		tryAutoReplay(now)
+	end
+
+	if isAntiAfk and (now - lastAntiAfkPulse >= 60) then
+		pulseAntiAfk()
 	end
 
 	-- รีโหลดกระสุนทันที + ซิงก์สถานะเมื่อเปิด Instant Reload
@@ -2288,6 +2354,7 @@ _G.__FlyScriptCleanup = function()
 	isRapidFire = false
 	isInstantReload = false
 	isAutoReplay = false
+	setAntiAfkState(false)
 	syncBlasterHooks()
 	clearAllHitboxes()
 	restoreAllReloadTimes()
@@ -2306,5 +2373,8 @@ end
 updateSpeedUi()
 updatePriorityUi()
 selectTab("Combat")
+suppressSave = true
+setAntiAfkState(isAntiAfk)
+suppressSave = false
 local loadedCfg = loadConfig()
-print("[FlyCombatGui] Tabbed UI + InstantReload Loaded! SaveConfig=" .. tostring(loadedCfg))
+print("[FlyCombatGui] Tabbed UI + InstantReload + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
