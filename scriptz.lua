@@ -143,7 +143,7 @@ local isWallbang = false
 local isFlyFollow = false
 local isHitboxExpand = false
 local autoSkipMode = "Off" -- "Off" | "Clear" | "Stack7"
-local skipLimitCfg = { enabled = true, maxMonsters = 100, min = 1, max = 9999, step = 10 }
+local skipLimitCfg = { enabled = true, maxMonsters = 100, min = 1, max = 9999, step = 10, stackCount = 7 }
 local isChainAll = false
 local isRapidFire = false
 local isInstantReload = false
@@ -756,7 +756,7 @@ local function tryAutoSkipWave(now)
 
 	if autoSkipMode == "Stack7" then
 		local laufend = tonumber(workspace:GetAttribute("RundeWellenLaufend")) or 0
-		if laufend >= 7 then return end
+		if laufend >= skipLimitCfg.stackCount then return end
 	else
 		local isPause = (zustand == "Pause")
 		local gesamt = tonumber(workspace:GetAttribute("RundeGegnerGesamt")) or 0
@@ -1503,7 +1503,11 @@ do
 	ui.upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 204, 125, 25, Color3.fromRGB(40, 95, 130), 10)
 
 	-- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
-	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 142, 28, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusStackBtn = makeBtn(systemPage, "-1", 156, 2, 34, 28, Color3.fromRGB(35, 40, 54), 10)
+	ui.stackCountLabel = makeLabel(systemPage, "7 เวฟ", 193, 2, 36, 28, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 195, 110), 10)
+	ui.plusStackBtn = makeBtn(systemPage, "+1", 232, 2, 34, 28, Color3.fromRGB(35, 40, 54), 10)
+
 	ui.skipLimitBtn = makeBtn(systemPage, "⛔ เกินมอนไม่ข้าม: เปิด", 10, 34, 142, 26, Color3.fromRGB(190, 95, 45), 10)
 	ui.minusSkipLimitBtn = makeBtn(systemPage, "-10", 156, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
 	ui.skipLimitInput = makeInput(systemPage, "100", 193, 34, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
@@ -1516,7 +1520,7 @@ do
 	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 131, 80, 26, Color3.fromRGB(70, 48, 52), 10)
 
 	local sysInfoBox = Instance.new("TextLabel")
-	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• [F] = บิน | [G] = ยิงออโต้ | ปุ่ม 🕊️ = ซ่อน/แสดงเมนู\n• เกินมอนไม่ข้าม: พิมพ์ตัวเลขในช่องหรือกด -10/+10\n• ข้ามเวฟมี 3 แบบ: ปิด / หลังหมดมอน / ซ้อน 7 เวฟ\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
+	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• [F] = บิน | [G] = ยิงออโต้ | ปุ่ม 🕊️ = ซ่อน/แสดงเมนู\n• เกินมอนไม่ข้าม: พิมพ์ตัวเลขในช่องหรือกด -10/+10\n• ข้ามเวฟซ้อน: ปรับได้ 1-7 เวฟด้วยปุ่ม -1 / +1\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
 	sysInfoBox.Position = UDim2.new(0, 10, 0, 162)
 	sysInfoBox.Size = UDim2.new(0, 256, 0, 116)
 	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
@@ -1566,6 +1570,7 @@ local function saveConfig(showFeedback)
 		isWallbang = isWallbang,
 		isNoclip = isNoclip,
 		autoSkipMode = autoSkipMode,
+		skipStackCount = skipLimitCfg.stackCount,
 		isSkipLimit = skipLimitCfg.enabled,
 		skipMonsterLimit = skipLimitCfg.maxMonsters,
 		isRapidFire = isRapidFire,
@@ -1799,15 +1804,24 @@ local function setAutoSkipMode(mode)
 	autoSkipMode = mode
 	if autoSkipMode == "Clear" then
 		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 110)
-		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: หลังหมดมอน"
+		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: หมดมอน"
 	elseif autoSkipMode == "Stack7" then
 		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(195, 125, 30)
-		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ซ้อน 7 เวฟ"
+		ui.autoSkipBtn.Text = string.format("⏭️ ข้าม: ซ้อน %d เวฟ", skipLimitCfg.stackCount)
 	else
 		ui.autoSkipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
 		ui.autoSkipBtn.Text = "⏭️ ข้ามเวฟ: ปิด"
 	end
 	updateFloatStroke()
+	saveConfig()
+end
+
+local function setSkipStackCount(val)
+	skipLimitCfg.stackCount = math.clamp(math.floor(val), 1, 7)
+	ui.stackCountLabel.Text = tostring(skipLimitCfg.stackCount) .. " เวฟ"
+	if autoSkipMode == "Stack7" then
+		ui.autoSkipBtn.Text = string.format("⏭️ ข้าม: ซ้อน %d เวฟ", skipLimitCfg.stackCount)
+	end
 	saveConfig()
 end
 
@@ -2117,6 +2131,7 @@ local function applyConfigTable(cfg)
 			updatePriorityUi()
 		end
 		if type(cfg.autoSkipMode) == "string" then setAutoSkipMode(cfg.autoSkipMode) end
+		if type(cfg.skipStackCount) == "number" then setSkipStackCount(cfg.skipStackCount) end
 		if type(cfg.isSkipLimit) == "boolean" then setSkipLimitState(cfg.isSkipLimit) end
 		if type(cfg.skipMonsterLimit) == "number" then setSkipMonsterLimit(cfg.skipMonsterLimit) end
 		if type(cfg.isNoclip) == "boolean" then isNoclip = cfg.isNoclip; updateNoclipUi() end
@@ -2167,6 +2182,7 @@ local function resetConfig()
 		isWallbang = false,
 		isNoclip = false,
 		autoSkipMode = "Off",
+		skipStackCount = 7,
 		isSkipLimit = false,
 		skipMonsterLimit = 100,
 		isRapidFire = false,
@@ -2234,6 +2250,8 @@ ui.downHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(-HEIGHT_STE
 ui.upHeightBtn.MouseButton1Click:Connect(function() adjustAltitude(HEIGHT_STEP) end)
 
 ui.autoSkipBtn.MouseButton1Click:Connect(cycleAutoSkipMode)
+ui.minusStackBtn.MouseButton1Click:Connect(function() setSkipStackCount(skipLimitCfg.stackCount - 1) end)
+ui.plusStackBtn.MouseButton1Click:Connect(function() setSkipStackCount(skipLimitCfg.stackCount + 1) end)
 ui.skipLimitBtn.MouseButton1Click:Connect(function() setSkipLimitState(not skipLimitCfg.enabled) end)
 ui.minusSkipLimitBtn.MouseButton1Click:Connect(function() setSkipMonsterLimit(skipLimitCfg.maxMonsters - skipLimitCfg.step) end)
 ui.plusSkipLimitBtn.MouseButton1Click:Connect(function() setSkipMonsterLimit(skipLimitCfg.maxMonsters + skipLimitCfg.step) end)
@@ -2783,6 +2801,7 @@ setNoRecoilState(isNoRecoil)
 setMultishotState(isMultishot)
 setSkipLimitState(skipLimitCfg.enabled)
 setSkipMonsterLimit(skipLimitCfg.maxMonsters)
+setSkipStackCount(skipLimitCfg.stackCount)
 suppressSave = false
 local loadedCfg = loadConfig()
 print("[FlyCombatGui] Tabbed UI + SkipLimit + Multishot + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
