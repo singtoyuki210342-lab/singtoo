@@ -1,10 +1,11 @@
 -- ========================================================
 -- 🕊️🎯 Fly & Auto Combat Controller (Zombie Castle Defense)
--- บินปรับระดับ + ล็อกมอนสเตอร์ + ยิงอัตโนมัติ + ยิงทะลุกำแพง + ขยาย Hitbox มอน
+-- บินปรับระดับ + ล็อกมอนใกล้ฐาน/บอส/มอน + ยิงออโต้ + บินตามมอนปรับระยะ + ยิงทะลุกำแพง + Hitbox + ข้ามเวฟออโต้
 -- ========================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
@@ -115,10 +116,11 @@ local isNoclip = false
 local isAimLock = false
 local isAutoShoot = false
 local isWallbang = false
-local isAutoFollow = false
+local isFlyFollow = false
 local isHitboxExpand = false
 local isAutoSkipWave = false
-local targetPriority = "BossFirst" -- "BossFirst" | "NormalFirst" | "Nearest"
+local isChainAll = false
+local targetPriority = "BaseNearest" -- "BaseNearest" | "BossFirst" | "NormalFirst" | "Nearest"
 
 local flySpeed = 60
 local MIN_SPEED = 10
@@ -126,6 +128,16 @@ local MAX_SPEED = 500
 local SPEED_STEP = 10
 local HEIGHT_STEP = 10
 local MAX_WALLBANG_OFFSET = 17
+
+local followDist = 25
+local MIN_FOLLOW_DIST = 0
+local MAX_FOLLOW_DIST = 200
+local FOLLOW_DIST_STEP = 5
+
+local followHeight = 15
+local MIN_FOLLOW_HEIGHT = 0
+local MAX_FOLLOW_HEIGHT = 150
+local FOLLOW_HEIGHT_STEP = 5
 
 local hitboxSize = 14
 local MIN_HITBOX = 4
@@ -148,6 +160,9 @@ local weActivatedBlaster = false
 local currentTargetModel = nil
 local currentAimPart = nil
 local currentTargetHasLoS = false
+local hasAnyShootable = false
+local lastSkipAt = 0
+local lastChainAt = 0
 
 local function getCharParts()
 	local char = player.Character
@@ -177,6 +192,91 @@ local function getActiveBlaster()
 		end
 	end
 	return nil
+end
+
+-- ==========================================
+-- หาตำแหน่งฐาน / ประตูปราสาท (Gittertor / Herz / Spawn)
+-- ==========================================
+local basePosCache = {}
+local lastBaseRefresh = 0
+
+local function getBasePositions()
+	local now = os.clock()
+	if now - lastBaseRefresh < 1.0 and #basePosCache > 0 then
+		return basePosCache
+	end
+	lastBaseRefresh = now
+	local positions = {}
+
+	local weltName = workspace:GetAttribute("RundeWelt")
+	local activeWelt = weltName and workspace:FindFirstChild(weltName)
+	local torHp = tonumber(workspace:GetAttribute("TorLeben")) or 1
+
+	-- 1) ถ้าประตูยังไม่แตก (TorLeben > 0) ใช้ตำแหน่ง Gittertor (Tag) เป็นหลัก
+	if torHp > 0 then
+		for _, g in ipairs(CollectionService:GetTagged("Gittertor")) do
+			if g:IsDescendantOf(workspace) and (not activeWelt or g:IsDescendantOf(activeWelt)) then
+				local pos = g:IsA("BasePart") and g.Position or (g:IsA("Model") and g:GetPivot().Position)
+				if pos then table.insert(positions, pos) end
+			end
+		end
+	end
+
+	-- 2) ถ้าประตูแตกแล้ว หรือไม่พบ Tag Gittertor ให้ใช้หัวใจปราสาท / จุดเกิดผู้เล่น / Sperre
+	if #positions == 0 and activeWelt then
+		local burg = activeWelt:FindFirstChild("Burg")
+		local priorityNames = (torHp > 0)
+			and { "Gittertor", "Sperre", "Herz_Animation" }
+			or { "Herz_Animation", "Sperre", "Gittertor" }
+		if burg then
+			for _, name in ipairs(priorityNames) do
+				local obj = burg:FindFirstChild(name)
+				if obj then
+					local pos = obj:IsA("BasePart") and obj.Position or (obj:IsA("Model") and obj:GetPivot().Position)
+					if pos then
+						table.insert(positions, pos)
+						break
+					end
+				end
+			end
+		end
+		if #positions == 0 then
+			local marker = activeWelt:FindFirstChild("Marker")
+			local sp = marker and marker:FindFirstChild("Spieler_Spawn")
+			if sp then
+				for _, c in ipairs(sp:GetChildren()) do
+					if c:IsA("BasePart") then
+						table.insert(positions, c.Position)
+						break
+					end
+				end
+			end
+		end
+	end
+
+	-- 3) Fallback: ตำแหน่ง Gong หรือตัวละคร
+	if #positions == 0 then
+		for _, g in ipairs(CollectionService:GetTagged("WellenGongModell")) do
+			if g:IsA("Model") and g:IsDescendantOf(workspace) then
+				table.insert(positions, g:GetPivot().Position)
+				break
+			end
+		end
+	end
+
+	basePosCache = positions
+	return positions
+end
+
+local function getDistanceToBase(pos)
+	local baseList = getBasePositions()
+	if #baseList == 0 then return math.huge end
+	local minD = math.huge
+	for _, bp in ipairs(baseList) do
+		local d = (pos - bp).Magnitude
+		if d < minD then minD = d end
+	end
+	return minD
 end
 
 -- ==========================================
@@ -254,7 +354,7 @@ local function appendHitboxPartsToExclude(exclude)
 	end
 end
 
-local function buildWallOnlyParams()
+local function buildWallOnlyExclude()
 	local exclude = {}
 	for _, inst in ipairs(getRayExcludeList()) do
 		table.insert(exclude, inst)
@@ -263,11 +363,22 @@ local function buildWallOnlyParams()
 	if zf then table.insert(exclude, zf) end
 	local rk = workspace:FindFirstChild("RaidKampf")
 	if rk then table.insert(exclude, rk) end
+	return exclude
+end
 
+local function buildWallOnlyParams()
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.IgnoreWater = true
-	params.FilterDescendantsInstances = exclude
+	params.FilterDescendantsInstances = buildWallOnlyExclude()
+	return params
+end
+
+local function buildWallOnlyOverlapParams()
+	local params = OverlapParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.RespectCanCollide = true
+	params.FilterDescendantsInstances = buildWallOnlyExclude()
 	return params
 end
 
@@ -278,6 +389,7 @@ local function findWallbangOrigin(originPos, targetPos)
 	local dir = toTarget.Unit
 
 	local wallParams = buildWallOnlyParams()
+	local wallOverlap = buildWallOnlyOverlapParams()
 	local maxCheck = math.min(MAX_WALLBANG_OFFSET, dist - 1.5)
 	if maxCheck <= 0.5 then return originPos end
 
@@ -289,7 +401,7 @@ local function findWallbangOrigin(originPos, targetPos)
 	local stepStart = math.max(0.5, firstHit.Distance + 0.5)
 	for d = stepStart, maxCheck, 1.0 do
 		local testPos = originPos + dir * d
-		local insideWall = workspace:GetPartBoundsInRadius(testPos, 0.4, wallParams)
+		local insideWall = workspace:GetPartBoundsInRadius(testPos, 0.4, wallOverlap)
 		if #insideWall == 0 then
 			local remain = (targetPos - testPos)
 			if remain.Magnitude > 0.5 then
@@ -412,7 +524,83 @@ local function syncMonsterHitboxes()
 end
 
 -- ==========================================
--- Hook castRays และ Shoot (ยิงทะลุกำแพง + ส่งกระสุนเข้าหัวจริงเมื่อโดน Hitbox)
+-- ระบบ Auto Skip Wave หลังฆ่ามอนหมดเวฟ
+-- ==========================================
+local function getNearestGong()
+	local _, _, hrp = getCharParts()
+	local refPos = (hrp and hrp.Position) or (workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position)
+	local bestGong, bestDist = nil, math.huge
+	for _, g in ipairs(CollectionService:GetTagged("WellenGongModell")) do
+		if g:IsA("Model") and g:IsDescendantOf(workspace) then
+			local d = refPos and (g:GetPivot().Position - refPos).Magnitude or 0
+			if d < bestDist then
+				bestDist = d
+				bestGong = g
+			end
+		end
+	end
+	return bestGong
+end
+
+local function countAliveMonsters()
+	local count = 0
+	local zf = workspace:FindFirstChild("Zombies")
+	if zf then
+		for _, m in ipairs(zf:GetChildren()) do
+			local h = m:FindFirstChildOfClass("Humanoid")
+			if h and h.Health > 0 then
+				count += 1
+			end
+		end
+	end
+	local rk = workspace:FindFirstChild("RaidKampf")
+	if rk then
+		local rb = rk:FindFirstChild("RaidBoss")
+		if rb then
+			local h = rb:FindFirstChildOfClass("Humanoid")
+			if h and h.Health > 0 then
+				count += 1
+			end
+		end
+	end
+	return count
+end
+
+local function tryAutoSkipWave(now)
+	if not isAutoSkipWave then return end
+	if now - lastSkipAt < 1.5 then return end
+
+	if workspace:GetAttribute("RundeGongStumm") ~= false then return end
+	local zustand = workspace:GetAttribute("RundeZustand")
+	if zustand ~= "Pause" and zustand ~= "Welle" and zustand ~= "Bosskampf" then
+		return
+	end
+
+	local isPause = (zustand == "Pause")
+	local gesamt = tonumber(workspace:GetAttribute("RundeGegnerGesamt")) or 0
+	local besiegt = tonumber(workspace:GetAttribute("RundeGegnerBesiegt")) or 0
+	local bossOffen = tonumber(workspace:GetAttribute("RundeBossOffen")) or 0
+	local aliveCount = countAliveMonsters()
+
+	local waveCleared = isPause
+		or (aliveCount == 0 and bossOffen <= 0 and gesamt > 0 and besiegt >= gesamt)
+	if not waveCleared then return end
+
+	local gong = getNearestGong()
+	local gameRemotes = ReplicatedStorage:FindFirstChild("GameRemotes")
+	local runde = gameRemotes and gameRemotes:FindFirstChild("Runde")
+	local gongRemote = runde and runde:FindFirstChild("GongTreffer")
+
+	if gong and gongRemote then
+		lastSkipAt = now
+		pcall(function()
+			gongRemote:FireServer(gong, "Taste")
+		end)
+	end
+end
+
+-- ==========================================
+-- Hook castRays และ Shoot (ยิงทะลุกำแพง + Hitbox Expander)
 -- ==========================================
 local function customCastRays(shooterPlayer, originPos, rayVecs, rayRadius, a5)
 	local results
@@ -463,7 +651,6 @@ local function customCastRays(shooterPlayer, originPos, rayVecs, rayRadius, a5)
 		results = realCastRays(shooterPlayer, originPos, rayVecs, rayRadius, a5)
 	end
 
-	-- กรณีตัวผู้เล่นเข้าไปอยู่ในกล่อง Hitbox ใหญ่ๆ (Spherecast เริ่มจากข้างในจะไม่ชนขอบนอก)
 	if isHitboxExpand and results then
 		local overlapParams = OverlapParams.new()
 		overlapParams.FilterType = Enum.RaycastFilterType.Include
@@ -502,35 +689,153 @@ local function customCastRays(shooterPlayer, originPos, rayVecs, rayRadius, a5)
 	return results
 end
 
+local function drawBounceBeam(fromPos, toPos)
+	local dist = (toPos - fromPos).Magnitude
+	if dist < 0.5 then return end
+
+	local part = Instance.new("Part")
+	part.Name = "__BounceBeam"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Material = Enum.Material.Neon
+	part.Color = Color3.fromRGB(115, 240, 255)
+	part.Transparency = 0.25
+	part.Size = Vector3.new(0.18, 0.18, dist)
+	part.CFrame = CFrame.lookAt(fromPos, toPos) * CFrame.new(0, 0, -dist / 2)
+	part.Parent = workspace
+
+	local tw = TweenService:Create(part, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Transparency = 1 })
+	tw.Completed:Once(function()
+		if part.Parent then part:Destroy() end
+	end)
+	tw:Play()
+end
+
 local shootProxy = {
 	FireServer = function(_, timestamp, blaster, cf, hits, aiming)
 		if not realShootRemote then return end
 
-		if (isWallbang or isHitboxExpand) and typeof(cf) == "CFrame" and type(hits) == "table" then
-			local targetPos = nil
+		local primaryTargetPos = nil
+		local alreadyHitHums = {}
+
+		if typeof(cf) == "CFrame" and type(hits) == "table" then
 			for _, hum in pairs(hits) do
 				if typeof(hum) == "Instance" and hum.Parent then
-					local part = getAimPart(hum.Parent)
-					if part then
-						targetPos = part.Position
-						break
+					alreadyHitHums[hum] = true
+					if not primaryTargetPos then
+						local part = getAimPart(hum.Parent)
+						if part then
+							primaryTargetPos = part.Position
+						end
 					end
 				end
 			end
 
-			if targetPos then
+			if (isWallbang or isHitboxExpand) and primaryTargetPos then
 				local originPos = cf.Position
 				if isWallbang then
-					originPos = findWallbangOrigin(originPos, targetPos)
+					originPos = findWallbangOrigin(originPos, primaryTargetPos)
 				end
-				-- ถ้าเปิด Hitbox Expander หรือ Wallbang ให้หันแนวกระสุนที่ส่งไปเซิร์ฟเวอร์เข้าเป้าจริงของมอนที่โดน Hitbox
-				if (targetPos - originPos).Magnitude > 0.2 then
-					cf = CFrame.lookAt(originPos, targetPos)
+				if (primaryTargetPos - originPos).Magnitude > 0.2 then
+					cf = CFrame.lookAt(originPos, primaryTargetPos)
 				end
 			end
 		end
 
 		realShootRemote:FireServer(timestamp, blaster, cf, hits, aiming)
+
+		-- โหมดชิ่งทุกตัวในแมพ: ส่งกระสุนแยกใส่ตัวอื่นที่ยิงได้ในระยะ 1000 studs ต่อเนื่องทันที
+		if isChainAll and typeof(cf) == "CFrame" and blaster and typeof(timestamp) == "number" then
+			local now = os.clock()
+			if now - lastChainAt >= 0.14 then
+				lastChainAt = now
+				local serverAmmo = tonumber(blaster:GetAttribute("_ammo")) or 0
+				local maxExtra = math.min(12, math.max(0, serverAmmo - 1))
+				if maxExtra > 0 then
+					local originPos = cf.Position
+					local extras = {}
+
+					local function scanChain(folder)
+						if not folder then return end
+						for _, m in ipairs(folder:GetChildren()) do
+							if m:IsA("Model") and m:GetAttribute("Unverwundbar") ~= true then
+								local h = m:FindFirstChildOfClass("Humanoid")
+								if h and h.Health > 0 and not alreadyHitHums[h] then
+									local part = getAimPart(m)
+									if part then
+										local d = (part.Position - originPos).Magnitude
+										if d <= 1000 then
+											local los = checkLineOfSight(originPos, m, part)
+											local fireOrigin = originPos
+											if not los and isWallbang then
+												fireOrigin = findWallbangOrigin(originPos, part.Position)
+												los = (fireOrigin ~= originPos)
+											end
+											if los then
+												table.insert(extras, {
+													model = m,
+													hum = h,
+													part = part,
+													fireOrigin = fireOrigin,
+													dist = d,
+													baseDist = getDistanceToBase(part.Position),
+													isBoss = isBossModel(m),
+												})
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+
+					scanChain(workspace:FindFirstChild("Zombies"))
+					scanChain(workspace:FindFirstChild("RaidKampf"))
+
+					if #extras > 0 then
+						table.sort(extras, function(a, b)
+							if targetPriority == "BaseNearest" then
+								return a.baseDist < b.baseDist
+							elseif targetPriority == "BossFirst" and a.isBoss ~= b.isBoss then
+								return a.isBoss
+							elseif targetPriority == "NormalFirst" and a.isBoss ~= b.isBoss then
+								return not a.isBoss
+							end
+							return a.dist < b.dist
+						end)
+
+						local prevBeamPos = primaryTargetPos or originPos
+						local count = math.min(maxExtra, #extras)
+						for i = 1, count do
+							local item = extras[i]
+							local extraCf = CFrame.lookAt(item.fireOrigin, item.part.Position)
+							realShootRemote:FireServer(timestamp - i * 0.002, blaster, extraCf, { ["1"] = item.hum }, aiming)
+							drawBounceBeam(prevBeamPos, item.part.Position)
+							prevBeamPos = item.part.Position
+						end
+
+						task.defer(function()
+							local ab = getActiveBlaster()
+							if ab and ab.blaster == blaster then
+								local remain = blaster:GetAttribute("_ammo")
+								if typeof(remain) == "number" then
+									ab.ammo = remain
+									if ab.guiController and type(ab.guiController.setAmmo) == "function" then
+										pcall(function() ab.guiController:setAmmo(remain) end)
+									end
+									if remain <= 0 and not ab.reloading and type(ab.reload) == "function" then
+										pcall(function() ab:reload() end)
+									end
+								end
+							end
+						end)
+					end
+				end
+			end
+		end
 	end
 }
 
@@ -539,7 +844,7 @@ local function syncBlasterHooks()
 	if not realCastRays or not realShootRemote then return end
 
 	local needCastHook = (isWallbang or isHitboxExpand)
-	local needShootHook = (isWallbang or isHitboxExpand)
+	local needShootHook = (isWallbang or isHitboxExpand or isChainAll)
 
 	if castRaysUvIdx then
 		pcall(debug.setupvalue, BlasterController.shoot, castRaysUvIdx, needCastHook and customCastRays or realCastRays)
@@ -573,6 +878,7 @@ local function collectCandidates(originPos)
 			model = m,
 			aimPart = aimPart,
 			dist = dist,
+			baseDist = getDistanceToBase(aimPart.Position),
 			isBoss = isBossModel(m),
 			hasLoS = hasLoS,
 			canWallbangHit = canWallbangHit,
@@ -600,7 +906,11 @@ local function pickBestTarget(originPos)
 	if #candidates == 0 then return nil end
 
 	table.sort(candidates, function(a, b)
-		if targetPriority == "BossFirst" then
+		if targetPriority == "BaseNearest" then
+			if math.abs(a.baseDist - b.baseDist) > 4 then
+				return a.baseDist < b.baseDist
+			end
+		elseif targetPriority == "BossFirst" then
 			if a.isBoss ~= b.isBoss then
 				return a.isBoss
 			end
@@ -610,20 +920,73 @@ local function pickBestTarget(originPos)
 			end
 		end
 
-		local aShootable = a.hasLoS or a.canWallbangHit
-		local bShootable = b.hasLoS or b.canWallbangHit
-		if aShootable ~= bShootable then
-			return aShootable
+		-- สำหรับโหมดที่ไม่ใช่ BaseNearest หรือกรณีใกล้ฐานพอๆ กัน ให้เลือกตัวที่ยิงได้/มองเห็นก่อน
+		if targetPriority ~= "BaseNearest" or isFlyFollow then
+			local aShootable = a.hasLoS or a.canWallbangHit
+			local bShootable = b.hasLoS or b.canWallbangHit
+			if targetPriority ~= "BaseNearest" and aShootable ~= bShootable then
+				return aShootable
+			end
+		else
+			if a.hasLoS ~= b.hasLoS then
+				return a.hasLoS
+			end
 		end
 
-		if a.hasLoS ~= b.hasLoS then
-			return a.hasLoS
+		if targetPriority == "BaseNearest" then
+			return a.baseDist < b.baseDist
 		end
-
 		return a.dist < b.dist
 	end)
 
 	return candidates[1]
+end
+
+-- ==========================================
+-- หาตำแหน่งบินตามมอนที่ปลอดภัย (ระยะห่างปรับได้ + ไม่ติดกำแพง)
+-- ==========================================
+local function rotateDirY(dir, deg)
+	local rad = math.rad(deg)
+	local c, s = math.cos(rad), math.sin(rad)
+	return Vector3.new(dir.X * c - dir.Z * s, 0, dir.X * s + dir.Z * c)
+end
+
+local function computeFollowPosition(targetModel, aimPart, currentHrpPos)
+	local tPos = aimPart.Position
+	local elev = followHeight
+	local horiz = followDist
+
+	local preferredDir = nil
+	local toPlayer = Vector3.new(currentHrpPos.X - tPos.X, 0, currentHrpPos.Z - tPos.Z)
+	if toPlayer.Magnitude > 0.5 then
+		preferredDir = toPlayer.Unit
+	else
+		local baseList = getBasePositions()
+		if #baseList > 0 then
+			local toBase = Vector3.new(baseList[1].X - tPos.X, 0, baseList[1].Z - tPos.Z)
+			if toBase.Magnitude > 0.5 then
+				preferredDir = toBase.Unit
+			end
+		end
+	end
+	if not preferredDir then
+		preferredDir = Vector3.new(0, 0, -1)
+	end
+
+	local wallParams = buildWallOnlyParams()
+	local wallOverlap = buildWallOnlyOverlapParams()
+	for _, deg in ipairs({ 0, 45, -45, 90, -90, 135, -135, 180 }) do
+		local dir = rotateDirY(preferredDir, deg)
+		local candidate = tPos + Vector3.new(0, elev, 0) + dir * horiz
+		if #workspace:GetPartBoundsInRadius(candidate, 1.5, wallOverlap) == 0 then
+			local rayToTarget = workspace:Raycast(candidate, tPos - candidate, wallParams)
+			if not rayToTarget then
+				return candidate
+			end
+		end
+	end
+
+	return tPos + Vector3.new(0, math.max(elev, 10), 0)
 end
 
 -- ==========================================
@@ -656,11 +1019,11 @@ floatStroke.Color = Color3.fromRGB(175, 55, 55)
 floatStroke.Thickness = 2
 floatStroke.Parent = floatBtn
 
--- หน้าต่างหลักขนาดกะทัดรัด (262 x 416)
+-- หน้าต่างหลักขนาดกะทัดรัด (272 x 508)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 262, 0, 416)
-mainFrame.Position = UDim2.new(0, 62, 0.22, 0)
+mainFrame.Size = UDim2.new(0, 272, 0, 508)
+mainFrame.Position = UDim2.new(0, 62, 0.14, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -743,72 +1106,99 @@ local function makeLabel(text, x, y, w, h, bg, color, textSize)
 	return l
 end
 
--- แถว 1: บิน + ยิงอัตโนมัติ
-local flyToggleBtn = makeBtn("✈️ บิน: ปิด [F]", 10, 36, 118, 28, Color3.fromRGB(175, 55, 55), 11)
-local shootToggleBtn = makeBtn("🔫 ยิงออโต้: ปิด [G]", 134, 36, 118, 28, Color3.fromRGB(175, 55, 55), 11)
+-- แถว 1: บิน + ยิงอัตโนมัติ (123 + 6 + 123 = 252; +20 margin = 272)
+local flyToggleBtn = makeBtn("✈️ บิน: ปิด [F]", 10, 36, 123, 28, Color3.fromRGB(175, 55, 55), 11)
+local shootToggleBtn = makeBtn("🔫 ยิงออโต้: ปิด [G]", 139, 36, 123, 28, Color3.fromRGB(175, 55, 55), 11)
 
 -- แถว 2: ล็อกมอน + ยิงทะลุกำแพง
-local aimToggleBtn = makeBtn("🎯 ล็อกมอน: ปิด", 10, 69, 118, 26, Color3.fromRGB(48, 52, 65), 11)
-local wallbangBtn = makeBtn("🧱 ยิงทะลุกำแพง: ปิด", 134, 69, 118, 26, Color3.fromRGB(48, 52, 65), 10)
+local aimToggleBtn = makeBtn("🎯 ล็อกมอน: ปิด", 10, 69, 123, 26, Color3.fromRGB(48, 52, 65), 11)
+local wallbangBtn = makeBtn("🧱 ยิงทะลุกำแพง: ปิด", 139, 69, 123, 26, Color3.fromRGB(48, 52, 65), 10)
 
--- แถว 3: บินทะลุกำแพง (Noclip) + บินตามเป้าอัตโนมัติ
-local noclipBtn = makeBtn("👻 บินทะลุกำแพง: ปิด", 10, 100, 118, 26, Color3.fromRGB(48, 52, 65), 10)
-local followToggleBtn = makeBtn("🚁 บินตามเป้า: ปิด", 134, 100, 118, 26, Color3.fromRGB(48, 52, 65), 10)
+-- แถว 3: บินทะลุกำแพง (Noclip) + ข้ามเวฟออโต้
+local noclipBtn = makeBtn("👻 บินทะลุกำแพง: ปิด", 10, 100, 123, 26, Color3.fromRGB(48, 52, 65), 10)
+local autoSkipBtn = makeBtn("⏭️ ข้ามเวฟออโต้: ปิด", 139, 100, 123, 26, Color3.fromRGB(48, 52, 65), 10)
 
--- แถว 4: ออโต้ข้ามเวฟหลังฆ่ามอนหมด
-local autoSkipBtn = makeBtn("⏭️ ข้ามเวฟออโต้ (หลังหมดมอน): ปิด", 10, 131, 242, 26, Color3.fromRGB(48, 52, 65), 10)
+-- แถว 4: บินตามมอน + ปรับระยะห่าง (-5 / 25m / +5)
+local followToggleBtn = makeBtn("🚁 บินตามมอน: ปิด", 10, 131, 138, 26, Color3.fromRGB(48, 52, 65), 10)
+local minusFollowBtn = makeBtn("-5", 152, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+local followDistLabel = makeLabel("25m", 189, 131, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
+local plusFollowBtn = makeBtn("+5", 228, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 5: แสดงเป้าหมายที่ล็อกอยู่
-local targetDisplay = makeLabel("🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 162, 242, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+-- แถว 5: ปรับความสูงเหนือมอนเวลาบินตาม (-5 / 15m / +5)
+local followHeightTag = makeLabel("☁️ สูงเหนือมอน:", 10, 161, 138, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+local minusFollowHeightBtn = makeBtn("-5", 152, 161, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+local followHeightLabel = makeLabel("15m", 189, 161, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+local plusFollowHeightBtn = makeBtn("+5", 228, 161, 34, 24, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 6: เลือกเป้าหมาย (3 ปุ่ม)
-local prioBossBtn = makeBtn("👑 บอสก่อน", 10, 189, 78, 25, Color3.fromRGB(50, 120, 225), 10)
-local prioNormBtn = makeBtn("🧟 มอนก่อน", 92, 189, 78, 25, Color3.fromRGB(32, 36, 48), 10)
-local prioNearBtn = makeBtn("📍 ใกล้สุด", 174, 189, 78, 25, Color3.fromRGB(32, 36, 48), 10)
+-- แถว 6: ชิ่งโดนทุกตัวในแมพ
+local chainAllBtn = makeBtn("⚡ ชิ่งทุกตัวในแมพ (Chain): ปิด", 10, 190, 252, 26, Color3.fromRGB(48, 52, 65), 10)
 
--- แถว 7: ขยาย Hitbox มอนสเตอร์ + ปรับขนาด (-4 / ขนาด / +4)
-local hitboxToggleBtn = makeBtn("📦 Hitbox มอน: ปิด", 10, 220, 134, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusHitboxBtn = makeBtn("-4", 148, 220, 32, 26, Color3.fromRGB(35, 40, 54), 11)
-local hitboxSizeLabel = makeLabel("14", 183, 220, 34, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
-local plusHitboxBtn = makeBtn("+4", 220, 220, 32, 26, Color3.fromRGB(35, 40, 54), 11)
+-- แถว 7: แสดงเป้าหมายที่ล็อกอยู่
+local targetDisplay = makeLabel("🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 221, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
 
--- แถว 8: ความเร็วบิน
-local speedDisplay = makeLabel("⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 252, 242, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+-- แถว 8: เลือกเป้าหมาย 4 แบบ (กว้าง 60px เว้น 4px -> 10 + 60*4 + 4*3 + 10 = 272)
+local prioBaseBtn = makeBtn("🏰 ใกล้ฐาน", 10, 248, 60, 25, Color3.fromRGB(50, 120, 225), 10)
+local prioBossBtn = makeBtn("👑 บอส", 74, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+local prioNormBtn = makeBtn("🧟 มอน", 138, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+local prioNearBtn = makeBtn("📍 ใกล้ตัว", 202, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
 
--- แถว 9: 4 ปุ่มระดับความเร็ว
+-- แถว 9: ขยาย Hitbox มอนสเตอร์ + ปรับขนาด (-4 / ขนาด / +4)
+local hitboxToggleBtn = makeBtn("📦 Hitbox มอน: ปิด", 10, 279, 138, 26, Color3.fromRGB(48, 52, 65), 10)
+local minusHitboxBtn = makeBtn("-4", 152, 279, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+local hitboxSizeLabel = makeLabel("14", 189, 279, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
+local plusHitboxBtn = makeBtn("+4", 228, 279, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+
+-- แถว 10: ความเร็วบิน
+local speedDisplay = makeLabel("⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 311, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+
+-- แถว 11: 4 ปุ่มระดับความเร็ว
 local presetBtns = {}
 for i, preset in ipairs(speedPresets) do
-	local b = makeBtn(preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 61, 279, 58, 25, Color3.fromRGB(32, 36, 48), 10)
+	local b = makeBtn(preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 64, 338, 60, 25, Color3.fromRGB(32, 36, 48), 10)
 	presetBtns[preset.speed] = b
 end
 
--- แถว 10: ปรับความเร็ว -10 / +10
-local minusSpeedBtn = makeBtn("- ลดความเร็ว (10)", 10, 309, 118, 24, Color3.fromRGB(35, 40, 54), 10)
-local plusSpeedBtn = makeBtn("+ เพิ่มความเร็ว (10)", 134, 309, 118, 24, Color3.fromRGB(35, 40, 54), 10)
+-- แถว 12: ปรับความเร็ว -10 / +10
+local minusSpeedBtn = makeBtn("- ลดความเร็ว (10)", 10, 368, 123, 24, Color3.fromRGB(35, 40, 54), 10)
+local plusSpeedBtn = makeBtn("+ เพิ่มความเร็ว (10)", 139, 368, 123, 24, Color3.fromRGB(35, 40, 54), 10)
 
--- แถว 11: ระดับความสูง Y
-local heightDisplay = makeLabel("📐 ความสูง (Y): 0 Studs", 10, 339, 242, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
+-- แถว 13: ระดับความสูง Y
+local heightDisplay = makeLabel("📐 ความสูง (Y): 0 Studs", 10, 398, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
 
--- แถว 12: ปรับความสูง -10 / +10
-local downHeightBtn = makeBtn("⬇️ ลดระดับ (-10)", 10, 366, 118, 25, Color3.fromRGB(40, 62, 95), 10)
-local upHeightBtn = makeBtn("⬆️ เพิ่มระดับ (+10)", 134, 366, 118, 25, Color3.fromRGB(40, 95, 130), 10)
+-- แถว 14: ปรับความสูง -10 / +10
+local downHeightBtn = makeBtn("⬇️ ลดระดับ (-10)", 10, 425, 123, 25, Color3.fromRGB(40, 62, 95), 10)
+local upHeightBtn = makeBtn("⬆️ เพิ่มระดับ (+10)", 139, 425, 123, 25, Color3.fromRGB(40, 95, 130), 10)
 
 -- แถวคำแนะนำ
 local tipLabel = Instance.new("TextLabel")
-tipLabel.Text = "F=บิน | G=ยิงออโต้ | Space/E=ขึ้น | Ctrl/Q=ลง"
+tipLabel.Text = "F=บิน | G=ยิงออโต้ | ข้ามเวฟเมื่อหมดมอน | ตามมอน 0-200m"
 tipLabel.Size = UDim2.new(1, 0, 0, 16)
-tipLabel.Position = UDim2.new(0, 0, 0, 396)
+tipLabel.Position = UDim2.new(0, 0, 0, 456)
 tipLabel.BackgroundTransparency = 1
 tipLabel.TextColor3 = Color3.fromRGB(130, 138, 155)
 tipLabel.TextSize = 9
 tipLabel.Font = Enum.Font.Gotham
 tipLabel.Parent = mainFrame
 
+local waveInfoLabel = Instance.new("TextLabel")
+waveInfoLabel.Text = "🌊 เวฟ: - | มอนเหลือ: -"
+waveInfoLabel.Size = UDim2.new(1, -20, 0, 22)
+waveInfoLabel.Position = UDim2.new(0, 10, 0, 476)
+waveInfoLabel.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
+waveInfoLabel.TextColor3 = Color3.fromRGB(175, 215, 255)
+waveInfoLabel.TextSize = 10
+waveInfoLabel.Font = Enum.Font.GothamBold
+waveInfoLabel.BorderSizePixel = 0
+waveInfoLabel.Parent = mainFrame
+local wiCorner = Instance.new("UICorner")
+wiCorner.CornerRadius = UDim.new(0, 5)
+wiCorner.Parent = waveInfoLabel
+
 -- ==========================================
 -- อัปเดต UI และระบบควบคุม
 -- ==========================================
 local function updateFloatStroke()
-	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or isAutoSkipWave then
+	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or isAutoSkipWave or isFlyFollow or isChainAll then
 		floatStroke.Color = Color3.fromRGB(45, 175, 85)
 	else
 		floatStroke.Color = Color3.fromRGB(175, 55, 55)
@@ -835,6 +1225,7 @@ end
 
 local function updatePriorityUi()
 	local map = {
+		BaseNearest = prioBaseBtn,
 		BossFirst = prioBossBtn,
 		NormalFirst = prioNormBtn,
 		Nearest = prioNearBtn,
@@ -963,6 +1354,55 @@ local function setWallbangState(enabled)
 	updateFloatStroke()
 end
 
+local function setAutoSkipState(enabled)
+	isAutoSkipWave = enabled
+	if isAutoSkipWave then
+		autoSkipBtn.BackgroundColor3 = Color3.fromRGB(45, 155, 110)
+		autoSkipBtn.Text = "⏭️ ข้ามเวฟออโต้: เปิด"
+	else
+		autoSkipBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		autoSkipBtn.Text = "⏭️ ข้ามเวฟออโต้: ปิด"
+	end
+	updateFloatStroke()
+end
+
+local function setFlyFollowState(enabled)
+	isFlyFollow = enabled
+	if isFlyFollow then
+		followToggleBtn.BackgroundColor3 = Color3.fromRGB(25, 145, 165)
+		followToggleBtn.Text = "🚁 บินตามมอน: เปิด"
+		if not isFlying then setFlyState(true) end
+		if not isAimLock then setAimLockState(true) end
+	else
+		followToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		followToggleBtn.Text = "🚁 บินตามมอน: ปิด"
+	end
+	updateFloatStroke()
+end
+
+local function setFollowDist(val)
+	followDist = math.clamp(math.floor(val), MIN_FOLLOW_DIST, MAX_FOLLOW_DIST)
+	followDistLabel.Text = tostring(followDist) .. "m"
+end
+
+local function setFollowHeight(val)
+	followHeight = math.clamp(math.floor(val), MIN_FOLLOW_HEIGHT, MAX_FOLLOW_HEIGHT)
+	followHeightLabel.Text = tostring(followHeight) .. "m"
+end
+
+local function setChainAllState(enabled)
+	isChainAll = enabled
+	syncBlasterHooks()
+	if isChainAll then
+		chainAllBtn.BackgroundColor3 = Color3.fromRGB(30, 145, 195)
+		chainAllBtn.Text = "⚡ ชิ่งทุกตัวในแมพ (Chain): เปิด"
+	else
+		chainAllBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		chainAllBtn.Text = "⚡ ชิ่งทุกตัวในแมพ (Chain): ปิด"
+	end
+	updateFloatStroke()
+end
+
 local function setHitboxState(enabled)
 	isHitboxExpand = enabled
 	syncBlasterHooks()
@@ -983,19 +1423,6 @@ local function setHitboxSize(val)
 	hitboxSizeLabel.Text = tostring(hitboxSize)
 	if isHitboxExpand then
 		syncMonsterHitboxes()
-	end
-end
-
-local function setAutoFollowState(enabled)
-	isAutoFollow = enabled
-	if isAutoFollow then
-		followToggleBtn.BackgroundColor3 = Color3.fromRGB(35, 145, 155)
-		followToggleBtn.Text = "🚁 บินตามเป้า: เปิด"
-		if not isFlying then setFlyState(true) end
-		if not isAimLock then setAimLockState(true) end
-	else
-		followToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		followToggleBtn.Text = "🚁 บินตามเป้า: ปิด"
 	end
 end
 
@@ -1024,12 +1451,20 @@ shootToggleBtn.MouseButton1Click:Connect(function() setAutoShootState(not isAuto
 aimToggleBtn.MouseButton1Click:Connect(function() setAimLockState(not isAimLock) end)
 wallbangBtn.MouseButton1Click:Connect(function() setWallbangState(not isWallbang) end)
 noclipBtn.MouseButton1Click:Connect(function() isNoclip = not isNoclip; updateNoclipUi() end)
-followToggleBtn.MouseButton1Click:Connect(function() setAutoFollowState(not isAutoFollow) end)
+autoSkipBtn.MouseButton1Click:Connect(function() setAutoSkipState(not isAutoSkipWave) end)
+
+followToggleBtn.MouseButton1Click:Connect(function() setFlyFollowState(not isFlyFollow) end)
+minusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist - FOLLOW_DIST_STEP) end)
+plusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist + FOLLOW_DIST_STEP) end)
+minusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight - FOLLOW_HEIGHT_STEP) end)
+plusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight + FOLLOW_HEIGHT_STEP) end)
+chainAllBtn.MouseButton1Click:Connect(function() setChainAllState(not isChainAll) end)
 
 hitboxToggleBtn.MouseButton1Click:Connect(function() setHitboxState(not isHitboxExpand) end)
 minusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize - HITBOX_STEP) end)
 plusHitboxBtn.MouseButton1Click:Connect(function() setHitboxSize(hitboxSize + HITBOX_STEP) end)
 
+prioBaseBtn.MouseButton1Click:Connect(function() targetPriority = "BaseNearest"; updatePriorityUi() end)
 prioBossBtn.MouseButton1Click:Connect(function() targetPriority = "BossFirst"; updatePriorityUi() end)
 prioNormBtn.MouseButton1Click:Connect(function() targetPriority = "NormalFirst"; updatePriorityUi() end)
 prioNearBtn.MouseButton1Click:Connect(function() targetPriority = "Nearest"; updatePriorityUi() end)
@@ -1107,19 +1542,25 @@ table.insert(connections, player.CharacterAdded:Connect(function(newChar)
 end))
 
 -- ==========================================
--- Loop 1: ค้นหาเป้าหมาย + Hitbox มอน + ยิงอัตโนมัติ (Heartbeat)
+-- Loop 1: เป้าหมาย + Hitbox + Auto Skip Wave + ยิงอัตโนมัติ (Heartbeat)
 -- ==========================================
 local lastUiUpdate = 0
 local lastHitboxSync = 0
+local lastSkipCheck = 0
 
 table.insert(connections, RunService.Heartbeat:Connect(function()
 	local _, hum, hrp = getCharParts()
 	local cam = workspace.CurrentCamera
-
 	local now = os.clock()
+
 	if isHitboxExpand and (now - lastHitboxSync >= 0.25) then
 		lastHitboxSync = now
 		syncMonsterHitboxes()
+	end
+
+	if isAutoSkipWave and (now - lastSkipCheck >= 0.25) then
+		lastSkipCheck = now
+		tryAutoSkipWave(now)
 	end
 
 	local shouldUpdateUi = (now - lastUiUpdate >= 0.1)
@@ -1130,10 +1571,16 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		else
 			heightDisplay.Text = "📐 ความสูง (Y): - Studs"
 		end
+		local wNum = workspace:GetAttribute("RundeWelle") or "-"
+		local wState = workspace:GetAttribute("RundeZustand") or "Lobby"
+		local alive = countAliveMonsters()
+		local gongReady = (workspace:GetAttribute("RundeGongStumm") == false) and " | กดฆ้องได้" or ""
+		waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s", tostring(wNum), tostring(wState), alive, gongReady)
 	end
 
 	local canWallbangTarget = false
-	if isAimLock or isAutoFollow then
+	hasAnyShootable = false
+	if isAimLock or isFlyFollow or (isAutoShoot and isChainAll) then
 		local originPos = (cam and cam.CFrame.Position) or (hrp and hrp.Position)
 		if originPos then
 			local picked = pickBestTarget(originPos)
@@ -1142,6 +1589,16 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 				currentAimPart = picked.aimPart
 				currentTargetHasLoS = picked.hasLoS
 				canWallbangTarget = picked.canWallbangHit
+				hasAnyShootable = picked.hasLoS or picked.canWallbangHit
+
+				if not hasAnyShootable and isChainAll then
+					for _, c in ipairs(collectCandidates(originPos)) do
+						if c.hasLoS or c.canWallbangHit then
+							hasAnyShootable = true
+							break
+						end
+					end
+				end
 
 				if shouldUpdateUi then
 					local tag = picked.isBoss and "👑" or "🧟"
@@ -1149,7 +1606,8 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 					if not picked.hasLoS then
 						statusTag = picked.canWallbangHit and " [ทะลุ]" or " [บัง]"
 					end
-					targetDisplay.Text = string.format("🎯 %s %s (%dm)%s", tag, picked.model.Name, math.floor(picked.dist), statusTag)
+					local baseTxt = picked.baseDist < 1e6 and string.format(" | ฐาน:%dm", math.floor(picked.baseDist)) or ""
+					targetDisplay.Text = string.format("🎯 %s %s (%dm%s)%s", tag, picked.model.Name, math.floor(picked.dist), baseTxt, statusTag)
 				end
 			else
 				currentTargetModel = nil
@@ -1169,7 +1627,9 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 
 		local targetReady = true
 		if isAimLock then
-			if isWallbang then
+			if isChainAll then
+				targetReady = hasAnyShootable
+			elseif isWallbang then
 				targetReady = (currentAimPart ~= nil and (currentTargetHasLoS or canWallbangTarget))
 			else
 				targetReady = (currentAimPart ~= nil and currentTargetHasLoS)
@@ -1190,7 +1650,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 end))
 
 -- ==========================================
--- Loop 2: ควบคุมการบิน + บินตามเป้า (RenderStepped)
+-- Loop 2: ควบคุมการบิน + บินตามมอน (RenderStepped)
 -- ==========================================
 table.insert(connections, RunService.RenderStepped:Connect(function()
 	if not isFlying then return end
@@ -1204,17 +1664,10 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 	hum.PlatformStand = true
 
 	local cam = workspace.CurrentCamera
-	if not cam then return end
-
-	local lookFlat = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
-	if lookFlat.Magnitude > 0.001 then
-		bodyGyro.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + lookFlat)
-	end
-
 	local moveVec = Vector3.zero
 	local typing = UserInputService:GetFocusedTextBox() ~= nil
 
-	if not typing then
+	if cam and not typing then
 		if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveVec += cam.CFrame.LookVector end
 		if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveVec -= cam.CFrame.LookVector end
 		if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveVec += cam.CFrame.RightVector end
@@ -1231,18 +1684,20 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 		moveVec = hum.MoveDirection
 	end
 
-	if moveVec.Magnitude == 0 and isAutoFollow and currentTargetModel and currentAimPart and currentAimPart.Parent then
-		local tRoot = currentTargetModel:FindFirstChild("HumanoidRootPart") or currentAimPart
-		local mobHeight = tonumber(currentTargetModel:GetAttribute("Hoehe")) or 7
-		local hoverY = math.max(mobHeight * 0.65 + 20, 22)
+	if cam then
+		local lookFlat = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+		if lookFlat.Magnitude > 0.001 then
+			bodyGyro.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + lookFlat)
+		end
+	end
 
-		local flatDir = Vector3.new(hrp.Position.X - tRoot.Position.X, 0, hrp.Position.Z - tRoot.Position.Z)
-		if flatDir.Magnitude < 0.1 then flatDir = Vector3.new(0, 0, 1) else flatDir = flatDir.Unit end
-
-		local desiredPos = tRoot.Position + Vector3.new(0, hoverY, 0) + flatDir * 18
+	-- ถ้าไม่ได้กดบังคับเอง และเปิดโหมดบินตามมอนอยู่ ให้บินไปลอยตามมอนที่ระยะที่กำหนด
+	if moveVec.Magnitude == 0 and isFlyFollow and currentTargetModel and currentAimPart and currentAimPart.Parent then
+		local desiredPos = computeFollowPosition(currentTargetModel, currentAimPart, hrp.Position)
 		local toTarget = desiredPos - hrp.Position
-		if toTarget.Magnitude > 4 then
-			bodyVelocity.Velocity = toTarget.Unit * flySpeed
+		if toTarget.Magnitude > 2.5 then
+			local moveSpeed = math.min(flySpeed, toTarget.Magnitude * 6)
+			bodyVelocity.Velocity = toTarget.Unit * moveSpeed
 		else
 			bodyVelocity.Velocity = Vector3.zero
 		end
@@ -1293,6 +1748,9 @@ end))
 _G.__FlyScriptCleanup = function()
 	isWallbang = false
 	isHitboxExpand = false
+	isFlyFollow = false
+	isAutoSkipWave = false
+	isChainAll = false
 	syncBlasterHooks()
 	clearAllHitboxes()
 	setAutoShootState(false)
@@ -1308,4 +1766,4 @@ end
 
 updateSpeedUi()
 updatePriorityUi()
-print("[FlyCombatGui] Loaded with Hitbox Expander! F=บิน | G=ยิงออโต้")
+print("[FlyCombatGui] Loaded! BaseNearest + FlyFollow + AutoSkipWave + Wallbang + Hitbox")
