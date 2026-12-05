@@ -120,6 +120,7 @@ local isFlyFollow = false
 local isHitboxExpand = false
 local isAutoSkipWave = false
 local isChainAll = false
+local isRapidFire = false
 local targetPriority = "BaseNearest" -- "BaseNearest" | "BossFirst" | "NormalFirst" | "Nearest"
 
 local flySpeed = 60
@@ -145,6 +146,11 @@ local MAX_HITBOX = 40
 local HITBOX_STEP = 4
 local HITBOX_PART_NAME = "__ExpandedHitbox"
 
+local rapidMult = 6
+local MIN_RAPID = 2
+local MAX_RAPID = 20
+local RAPID_STEP = 2
+
 local speedPresets = {
 	{ label = "Lv.1", speed = 30 },
 	{ label = "Lv.2", speed = 60 },
@@ -163,6 +169,7 @@ local currentTargetHasLoS = false
 local hasAnyShootable = false
 local lastSkipAt = 0
 local lastChainAt = 0
+local lastRapidAt = 0
 
 local function getCharParts()
 	local char = player.Character
@@ -1019,11 +1026,11 @@ floatStroke.Color = Color3.fromRGB(175, 55, 55)
 floatStroke.Thickness = 2
 floatStroke.Parent = floatBtn
 
--- หน้าต่างหลักขนาดกะทัดรัด (272 x 508)
+-- หน้าต่างหลักขนาดกะทัดรัด (272 x 538)
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 272, 0, 508)
-mainFrame.Position = UDim2.new(0, 62, 0.14, 0)
+mainFrame.Size = UDim2.new(0, 272, 0, 538)
+mainFrame.Position = UDim2.new(0, 62, 0.11, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -1118,62 +1125,68 @@ local wallbangBtn = makeBtn("🧱 ยิงทะลุกำแพง: ปิ�
 local noclipBtn = makeBtn("👻 บินทะลุกำแพง: ปิด", 10, 100, 123, 26, Color3.fromRGB(48, 52, 65), 10)
 local autoSkipBtn = makeBtn("⏭️ ข้ามเวฟออโต้: ปิด", 139, 100, 123, 26, Color3.fromRGB(48, 52, 65), 10)
 
--- แถว 4: บินตามมอน + ปรับระยะห่าง (-5 / 25m / +5)
-local followToggleBtn = makeBtn("🚁 บินตามมอน: ปิด", 10, 131, 138, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusFollowBtn = makeBtn("-5", 152, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-local followDistLabel = makeLabel("25m", 189, 131, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
-local plusFollowBtn = makeBtn("+5", 228, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+-- แถว 4: ยิงรัว (Rapid Fire) + ปรับความรัว (-2 / 6x / +2)
+local rapidToggleBtn = makeBtn("🔥 ยิงรัว (Rapid): ปิด", 10, 131, 138, 26, Color3.fromRGB(48, 52, 65), 10)
+local minusRapidBtn = makeBtn("-2", 152, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+local rapidMultLabel = makeLabel("6x", 189, 131, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 165, 95), 11)
+local plusRapidBtn = makeBtn("+2", 228, 131, 34, 26, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 5: ปรับความสูงเหนือมอนเวลาบินตาม (-5 / 15m / +5)
-local followHeightTag = makeLabel("☁️ สูงเหนือมอน:", 10, 161, 138, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-local minusFollowHeightBtn = makeBtn("-5", 152, 161, 34, 24, Color3.fromRGB(35, 40, 54), 11)
-local followHeightLabel = makeLabel("15m", 189, 161, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-local plusFollowHeightBtn = makeBtn("+5", 228, 161, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+-- แถว 5: บินตามมอน + ปรับระยะห่าง (-5 / 25m / +5)
+local followToggleBtn = makeBtn("🚁 บินตามมอน: ปิด", 10, 161, 138, 26, Color3.fromRGB(48, 52, 65), 10)
+local minusFollowBtn = makeBtn("-5", 152, 161, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+local followDistLabel = makeLabel("25m", 189, 161, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
+local plusFollowBtn = makeBtn("+5", 228, 161, 34, 26, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 6: ชิ่งโดนทุกตัวในแมพ
-local chainAllBtn = makeBtn("⚡ ชิ่งทุกตัวในแมพ (Chain): ปิด", 10, 190, 252, 26, Color3.fromRGB(48, 52, 65), 10)
+-- แถว 6: ปรับความสูงเหนือมอนเวลาบินตาม (-5 / 15m / +5)
+local followHeightTag = makeLabel("☁️ สูงเหนือมอน:", 10, 191, 138, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+local minusFollowHeightBtn = makeBtn("-5", 152, 191, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+local followHeightLabel = makeLabel("15m", 189, 191, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+local plusFollowHeightBtn = makeBtn("+5", 228, 191, 34, 24, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 7: แสดงเป้าหมายที่ล็อกอยู่
-local targetDisplay = makeLabel("🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 221, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+-- แถว 7: ชิ่งโดนทุกตัวในแมพ
+local chainAllBtn = makeBtn("⚡ ชิ่งทุกตัวในแมพ (Chain): ปิด", 10, 220, 252, 26, Color3.fromRGB(48, 52, 65), 10)
 
--- แถว 8: เลือกเป้าหมาย 4 แบบ (กว้าง 60px เว้น 4px -> 10 + 60*4 + 4*3 + 10 = 272)
-local prioBaseBtn = makeBtn("🏰 ใกล้ฐาน", 10, 248, 60, 25, Color3.fromRGB(50, 120, 225), 10)
-local prioBossBtn = makeBtn("👑 บอส", 74, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
-local prioNormBtn = makeBtn("🧟 มอน", 138, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
-local prioNearBtn = makeBtn("📍 ใกล้ตัว", 202, 248, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+-- แถว 8: แสดงเป้าหมายที่ล็อกอยู่
+local targetDisplay = makeLabel("🎯 เป้าหมาย: ยังไม่เปิดล็อก", 10, 251, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
 
--- แถว 9: ขยาย Hitbox มอนสเตอร์ + ปรับขนาด (-4 / ขนาด / +4)
-local hitboxToggleBtn = makeBtn("📦 Hitbox มอน: ปิด", 10, 279, 138, 26, Color3.fromRGB(48, 52, 65), 10)
-local minusHitboxBtn = makeBtn("-4", 152, 279, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-local hitboxSizeLabel = makeLabel("14", 189, 279, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
-local plusHitboxBtn = makeBtn("+4", 228, 279, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+-- แถว 9: เลือกเป้าหมาย 4 แบบ (กว้าง 60px เว้น 4px -> 10 + 60*4 + 4*3 + 10 = 272)
+local prioBaseBtn = makeBtn("🏰 ใกล้ฐาน", 10, 278, 60, 25, Color3.fromRGB(50, 120, 225), 10)
+local prioBossBtn = makeBtn("👑 บอส", 74, 278, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+local prioNormBtn = makeBtn("🧟 มอน", 138, 278, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+local prioNearBtn = makeBtn("📍 ใกล้ตัว", 202, 278, 60, 25, Color3.fromRGB(32, 36, 48), 10)
 
--- แถว 10: ความเร็วบิน
-local speedDisplay = makeLabel("⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 311, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+-- แถว 10: ขยาย Hitbox มอนสเตอร์ + ปรับขนาด (-4 / ขนาด / +4)
+local hitboxToggleBtn = makeBtn("📦 Hitbox มอน: ปิด", 10, 309, 138, 26, Color3.fromRGB(48, 52, 65), 10)
+local minusHitboxBtn = makeBtn("-4", 152, 309, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+local hitboxSizeLabel = makeLabel("14", 189, 309, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 130, 130), 11)
+local plusHitboxBtn = makeBtn("+4", 228, 309, 34, 26, Color3.fromRGB(35, 40, 54), 11)
 
--- แถว 11: 4 ปุ่มระดับความเร็ว
+-- แถว 11: ความเร็วบิน
+local speedDisplay = makeLabel("⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 341, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+
+-- แถว 12: 4 ปุ่มระดับความเร็ว
 local presetBtns = {}
 for i, preset in ipairs(speedPresets) do
-	local b = makeBtn(preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 64, 338, 60, 25, Color3.fromRGB(32, 36, 48), 10)
+	local b = makeBtn(preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 64, 368, 60, 25, Color3.fromRGB(32, 36, 48), 10)
 	presetBtns[preset.speed] = b
 end
 
--- แถว 12: ปรับความเร็ว -10 / +10
-local minusSpeedBtn = makeBtn("- ลดความเร็ว (10)", 10, 368, 123, 24, Color3.fromRGB(35, 40, 54), 10)
-local plusSpeedBtn = makeBtn("+ เพิ่มความเร็ว (10)", 139, 368, 123, 24, Color3.fromRGB(35, 40, 54), 10)
+-- แถว 13: ปรับความเร็ว -10 / +10
+local minusSpeedBtn = makeBtn("- ลดความเร็ว (10)", 10, 398, 123, 24, Color3.fromRGB(35, 40, 54), 10)
+local plusSpeedBtn = makeBtn("+ เพิ่มความเร็ว (10)", 139, 398, 123, 24, Color3.fromRGB(35, 40, 54), 10)
 
--- แถว 13: ระดับความสูง Y
-local heightDisplay = makeLabel("📐 ความสูง (Y): 0 Studs", 10, 398, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
+-- แถว 14: ระดับความสูง Y
+local heightDisplay = makeLabel("📐 ความสูง (Y): 0 Studs", 10, 428, 252, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
 
--- แถว 14: ปรับความสูง -10 / +10
-local downHeightBtn = makeBtn("⬇️ ลดระดับ (-10)", 10, 425, 123, 25, Color3.fromRGB(40, 62, 95), 10)
-local upHeightBtn = makeBtn("⬆️ เพิ่มระดับ (+10)", 139, 425, 123, 25, Color3.fromRGB(40, 95, 130), 10)
+-- แถว 15: ปรับความสูง -10 / +10
+local downHeightBtn = makeBtn("⬇️ ลดระดับ (-10)", 10, 455, 123, 25, Color3.fromRGB(40, 62, 95), 10)
+local upHeightBtn = makeBtn("⬆️ เพิ่มระดับ (+10)", 139, 455, 123, 25, Color3.fromRGB(40, 95, 130), 10)
 
 -- แถวคำแนะนำ
 local tipLabel = Instance.new("TextLabel")
 tipLabel.Text = "F=บิน | G=ยิงออโต้ | ข้ามเวฟเมื่อหมดมอน | ตามมอน 0-200m"
 tipLabel.Size = UDim2.new(1, 0, 0, 16)
-tipLabel.Position = UDim2.new(0, 0, 0, 456)
+tipLabel.Position = UDim2.new(0, 0, 0, 486)
 tipLabel.BackgroundTransparency = 1
 tipLabel.TextColor3 = Color3.fromRGB(130, 138, 155)
 tipLabel.TextSize = 9
@@ -1183,7 +1196,7 @@ tipLabel.Parent = mainFrame
 local waveInfoLabel = Instance.new("TextLabel")
 waveInfoLabel.Text = "🌊 เวฟ: - | มอนเหลือ: -"
 waveInfoLabel.Size = UDim2.new(1, -20, 0, 22)
-waveInfoLabel.Position = UDim2.new(0, 10, 0, 476)
+waveInfoLabel.Position = UDim2.new(0, 10, 0, 506)
 waveInfoLabel.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 waveInfoLabel.TextColor3 = Color3.fromRGB(175, 215, 255)
 waveInfoLabel.TextSize = 10
@@ -1198,7 +1211,7 @@ wiCorner.Parent = waveInfoLabel
 -- อัปเดต UI และระบบควบคุม
 -- ==========================================
 local function updateFloatStroke()
-	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or isAutoSkipWave or isFlyFollow or isChainAll then
+	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or isAutoSkipWave or isFlyFollow or isChainAll or isRapidFire then
 		floatStroke.Color = Color3.fromRGB(45, 175, 85)
 	else
 		floatStroke.Color = Color3.fromRGB(175, 55, 55)
@@ -1390,6 +1403,23 @@ local function setFollowHeight(val)
 	followHeightLabel.Text = tostring(followHeight) .. "m"
 end
 
+local function setRapidFireState(enabled)
+	isRapidFire = enabled
+	if isRapidFire then
+		rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(215, 105, 30)
+		rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): เปิด"
+	else
+		rapidToggleBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+		rapidToggleBtn.Text = "🔥 ยิงรัว (Rapid): ปิด"
+	end
+	updateFloatStroke()
+end
+
+local function setRapidMult(val)
+	rapidMult = math.clamp(math.floor(val), MIN_RAPID, MAX_RAPID)
+	rapidMultLabel.Text = tostring(rapidMult) .. "x"
+end
+
 local function setChainAllState(enabled)
 	isChainAll = enabled
 	syncBlasterHooks()
@@ -1453,6 +1483,9 @@ wallbangBtn.MouseButton1Click:Connect(function() setWallbangState(not isWallbang
 noclipBtn.MouseButton1Click:Connect(function() isNoclip = not isNoclip; updateNoclipUi() end)
 autoSkipBtn.MouseButton1Click:Connect(function() setAutoSkipState(not isAutoSkipWave) end)
 
+rapidToggleBtn.MouseButton1Click:Connect(function() setRapidFireState(not isRapidFire) end)
+minusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult - RAPID_STEP) end)
+plusRapidBtn.MouseButton1Click:Connect(function() setRapidMult(rapidMult + RAPID_STEP) end)
 followToggleBtn.MouseButton1Click:Connect(function() setFlyFollowState(not isFlyFollow) end)
 minusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist - FOLLOW_DIST_STEP) end)
 plusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist + FOLLOW_DIST_STEP) end)
@@ -1647,6 +1680,95 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 			stopAutoBlaster()
 		end
 	end
+
+	-- โหมดยิงรัว (Rapid Fire): ทำงานเมื่อเปิด AutoShoot ที่พร้อมยิง หรือเมื่อกดคลิกยิงเองค้างไว้
+	if isRapidFire and (now - lastRapidAt >= 0.10) and realShootRemote then
+		local ab = getActiveBlaster()
+		if hum and hum.Health > 0 and ab and ab.equipped and ab.blaster and (ab.activated or isAutoShoot) then
+			local wantFire = ab.activated
+			if isAutoShoot and isAimLock then
+				if isChainAll then
+					wantFire = hasAnyShootable
+				elseif isWallbang then
+					wantFire = (currentAimPart ~= nil and (currentTargetHasLoS or canWallbangTarget))
+				else
+					wantFire = (currentAimPart ~= nil and currentTargetHasLoS)
+				end
+			elseif isAutoShoot then
+				wantFire = true
+			end
+
+			if wantFire then
+				local serverAmmo = tonumber(ab.blaster:GetAttribute("_ammo"))
+				if serverAmmo == nil then serverAmmo = ab.ammo or 0 end
+
+				if serverAmmo <= 0 then
+					if not ab.reloading and type(ab.reload) == "function" then
+						pcall(function() ab:reload() end)
+					end
+				elseif not ab.reloading and cam then
+					local targetHum, fireCf = nil, cam.CFrame
+					if isAimLock and currentTargetModel and currentAimPart then
+						local originPos = cam.CFrame.Position
+						local fireOrigin = originPos
+						local canHit = currentTargetHasLoS
+						if not canHit and isWallbang then
+							fireOrigin = findWallbangOrigin(originPos, currentAimPart.Position)
+							canHit = (fireOrigin ~= originPos)
+						end
+						if canHit then
+							targetHum = currentTargetModel:FindFirstChildOfClass("Humanoid")
+							fireCf = CFrame.lookAt(fireOrigin, currentAimPart.Position)
+						end
+					else
+						local caster = (isWallbang or isHitboxExpand) and customCastRays or realCastRays
+						if caster then
+							local r = caster(player, cam.CFrame.Position, { cam.CFrame.LookVector * 1000 }, 0.4)
+							local first = r and r[1]
+							if first and first.taggedHumanoid then
+								targetHum = first.taggedHumanoid
+								local originPos = cam.CFrame.Position
+								local tPart = targetHum.Parent and getAimPart(targetHum.Parent)
+								if tPart and (isWallbang or isHitboxExpand) then
+									local fireOrigin = isWallbang and findWallbangOrigin(originPos, tPart.Position) or originPos
+									if (tPart.Position - fireOrigin).Magnitude > 0.2 then
+										fireCf = CFrame.lookAt(fireOrigin, tPart.Position)
+									end
+								end
+							end
+						end
+					end
+
+					if targetHum then
+						lastRapidAt = now
+						local burstCount = math.min(rapidMult, serverAmmo)
+						local baseT = workspace:GetServerTimeNow() - 0.005
+						local aimingNow = (ab.aiming == true)
+						for i = 1, burstCount do
+							realShootRemote:FireServer(baseT - (i - 1) * 0.002, ab.blaster, fireCf, { ["1"] = targetHum }, aimingNow)
+						end
+						pcall(function() ab.viewModelController:playShootAnimation() end)
+						pcall(function() ab.guiController:showHitmarker() end)
+
+						task.defer(function()
+							if ab and ab.blaster then
+								local remain = ab.blaster:GetAttribute("_ammo")
+								if typeof(remain) == "number" then
+									ab.ammo = remain
+									if ab.guiController and type(ab.guiController.setAmmo) == "function" then
+										pcall(function() ab.guiController:setAmmo(remain) end)
+									end
+									if remain <= 0 and not ab.reloading and type(ab.reload) == "function" then
+										pcall(function() ab:reload() end)
+									end
+								end
+							end
+						end)
+					end
+				end
+			end
+		end
+	end
 end))
 
 -- ==========================================
@@ -1751,6 +1873,7 @@ _G.__FlyScriptCleanup = function()
 	isFlyFollow = false
 	isAutoSkipWave = false
 	isChainAll = false
+	isRapidFire = false
 	syncBlasterHooks()
 	clearAllHitboxes()
 	setAutoShootState(false)
