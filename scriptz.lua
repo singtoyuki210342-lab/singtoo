@@ -156,6 +156,25 @@ local isAutoReplay = false
 local isAntiAfk = true
 local targetPriority = "BaseNearest" -- "BaseNearest" | "BossFirst" | "NormalFirst" | "Nearest"
 local activeTab = "Combat" -- "Combat" | "Fly" | "System"
+local raidDodge = {
+	enabled = false,
+	autoReplay = false,
+	lastReplayAt = 0,
+	votedThisRound = false,
+	height = 24,
+	minHeight = 5,
+	maxHeight = 80,
+	heightStep = 5,
+	minBossDist = 20,
+	arenaRadius = 64,
+	safetyBuffer = 5,
+	groundY = nil,
+	zones = {},
+	effects = {},
+	targetPos = nil,
+	activeLabel = "พร้อมหลบ (รอเข้า Raid)",
+	inDanger = false,
+}
 
 local flySpeed = 60
 local MIN_SPEED = 10
@@ -693,8 +712,9 @@ local function syncMonsterHitboxes()
 	end
 	local rk = workspace:FindFirstChild("RaidKampf")
 	if rk then
-		local rb = rk:FindFirstChild("RaidBoss")
-		if rb then processModel(rb) end
+		for _, m in ipairs(rk:GetChildren()) do
+			processModel(m)
+		end
 	end
 end
 
@@ -801,7 +821,10 @@ local function isReplayScreenOpen()
 	if not pg then return false end
 	for _, d in ipairs(pg:GetDescendants()) do
 		if d:IsA("TextButton") and d.Visible and (d.Name == "Replay" or d.Name == "Nochmal") then
-			return true
+			local sg = d:FindFirstAncestorOfClass("ScreenGui")
+			if not sg or sg.Name ~= "RaidEnde" then
+				return true
+			end
 		end
 	end
 	return false
@@ -1161,8 +1184,9 @@ local function collectCandidates(originPos)
 
 	local rk = workspace:FindFirstChild("RaidKampf")
 	if rk then
-		local rb = rk:FindFirstChild("RaidBoss")
-		if rb then scanModel(rb) end
+		for _, m in ipairs(rk:GetChildren()) do
+			scanModel(m)
+		end
 	end
 
 	return list
@@ -1474,33 +1498,40 @@ do
 
 	makeLabel(combatPage, "💡 ปิด 'ไม่กระจาย' เพื่อดูกระสุนหลายนัดบานออกชัดเจน", 10, 253, 256, 24, Color3.fromRGB(24, 28, 38), Color3.fromRGB(150, 165, 185), 9)
 
-	-- หน้า 2: 🕊️ บิน & บินตามมอน
-	ui.noclipBtn = makeBtn(flyPage, "👻 บินทะลุกำแพง (Noclip): ปิด", 10, 2, 256, 26, Color3.fromRGB(48, 52, 65), 10)
+	-- หน้า 2: 🕊️ บิน & บินตามมอน + หลบสกิล Raid
+	ui.noclipBtn = makeBtn(flyPage, "👻 บินทะลุกำแพง (Noclip): ปิด", 10, 2, 256, 24, Color3.fromRGB(48, 52, 65), 10)
 
-	ui.followToggleBtn = makeBtn(flyPage, "🚁 บินตามมอน: ปิด", 10, 33, 142, 26, Color3.fromRGB(48, 52, 65), 10)
-	ui.minusFollowBtn = makeBtn(flyPage, "-5", 156, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
-	ui.followDistLabel = makeLabel(flyPage, "25m", 193, 33, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
-	ui.plusFollowBtn = makeBtn(flyPage, "+5", 232, 33, 34, 26, Color3.fromRGB(35, 40, 54), 11)
+	ui.followToggleBtn = makeBtn(flyPage, "🚁 บินตามมอน: ปิด", 10, 30, 142, 24, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusFollowBtn = makeBtn(flyPage, "-5", 156, 30, 34, 24, Color3.fromRGB(35, 40, 54), 10)
+	ui.followDistLabel = makeLabel(flyPage, "25m", 193, 30, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 235, 220), 10)
+	ui.plusFollowBtn = makeBtn(flyPage, "+5", 232, 30, 34, 24, Color3.fromRGB(35, 40, 54), 10)
 
-	makeLabel(flyPage, "☁️ สูงเหนือมอน:", 10, 64, 142, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-	ui.minusFollowHeightBtn = makeBtn(flyPage, "-5", 156, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
-	ui.followHeightLabel = makeLabel(flyPage, "15m", 193, 64, 36, 24, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
-	ui.plusFollowHeightBtn = makeBtn(flyPage, "+5", 232, 64, 34, 24, Color3.fromRGB(35, 40, 54), 11)
+	makeLabel(flyPage, "☁️ สูงเหนือมอน:", 10, 58, 142, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+	ui.minusFollowHeightBtn = makeBtn(flyPage, "-5", 156, 58, 34, 22, Color3.fromRGB(35, 40, 54), 10)
+	ui.followHeightLabel = makeLabel(flyPage, "15m", 193, 58, 36, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(165, 220, 255), 10)
+	ui.plusFollowHeightBtn = makeBtn(flyPage, "+5", 232, 58, 34, 22, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.speedDisplay = makeLabel(flyPage, "⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 94, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
+	ui.raidDodgeBtn = makeBtn(flyPage, "🛡️ หลบสกิล Raid: ปิด", 10, 84, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusRaidHeightBtn = makeBtn(flyPage, "-5", 156, 84, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.raidHeightLabel = makeLabel(flyPage, "24m", 193, 84, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(130, 245, 165), 10)
+	ui.plusRaidHeightBtn = makeBtn(flyPage, "+5", 232, 84, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+
+	ui.raidDodgeStatus = makeLabel(flyPage, "🛡️ Raid: ปิดอยู่ (ปรับความสูงบินหลบด้านบนได้)", 10, 114, 256, 22, Color3.fromRGB(24, 28, 38), Color3.fromRGB(170, 215, 200), 9)
+
+	ui.speedDisplay = makeLabel(flyPage, "⚡ ความเร็วบิน: 60 | ระดับ 2 (กลาง)", 10, 140, 256, 20, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 215, 70), 10)
 
 	ui.presetBtns = {}
 	for i, preset in ipairs(speedPresets) do
-		ui.presetBtns[preset.speed] = makeBtn(flyPage, preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 65, 120, 61, 25, Color3.fromRGB(32, 36, 48), 10)
+		ui.presetBtns[preset.speed] = makeBtn(flyPage, preset.label .. " (" .. preset.speed .. ")", 10 + (i - 1) * 65, 163, 61, 24, Color3.fromRGB(32, 36, 48), 10)
 	end
 
-	ui.minusSpeedBtn = makeBtn(flyPage, "- ลดความเร็ว (10)", 10, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
-	ui.plusSpeedBtn = makeBtn(flyPage, "+ เพิ่มความเร็ว (10)", 141, 149, 125, 24, Color3.fromRGB(35, 40, 54), 10)
+	ui.minusSpeedBtn = makeBtn(flyPage, "- ลดความเร็ว (10)", 10, 191, 125, 24, Color3.fromRGB(35, 40, 54), 10)
+	ui.plusSpeedBtn = makeBtn(flyPage, "+ เพิ่มความเร็ว (10)", 141, 191, 125, 24, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.heightDisplay = makeLabel(flyPage, "📐 ความสูง (Y): 0 Studs", 10, 178, 256, 22, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
+	ui.heightDisplay = makeLabel(flyPage, "📐 ความสูง (Y): 0 Studs", 10, 220, 256, 20, Color3.fromRGB(28, 32, 44), Color3.fromRGB(110, 215, 255), 10)
 
-	ui.downHeightBtn = makeBtn(flyPage, "⬇️ ลดระดับ (-10)", 10, 204, 125, 25, Color3.fromRGB(40, 62, 95), 10)
-	ui.upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 204, 125, 25, Color3.fromRGB(40, 95, 130), 10)
+	ui.downHeightBtn = makeBtn(flyPage, "⬇️ ลดระดับ (-10)", 10, 244, 125, 25, Color3.fromRGB(40, 62, 95), 10)
+	ui.upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 244, 125, 25, Color3.fromRGB(40, 95, 130), 10)
 
 	-- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
 	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 142, 28, Color3.fromRGB(48, 52, 65), 10)
@@ -1513,16 +1544,18 @@ do
 	ui.skipLimitInput = makeInput(systemPage, "100", 193, 34, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
 	ui.plusSkipLimitBtn = makeBtn(systemPage, "+10", 232, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด", 10, 65, 256, 28, Color3.fromRGB(48, 52, 65), 11)
+	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำ เวฟ: ปิด", 10, 65, 125, 28, Color3.fromRGB(48, 52, 65), 10)
+	ui.raidReplayBtn = makeBtn(systemPage, "👑 เล่นซ้ำ Raid: ปิด", 141, 65, 125, 28, Color3.fromRGB(48, 52, 65), 10)
 	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 98, 256, 28, Color3.fromRGB(45, 165, 120), 11)
 
 	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 131, 170, 26, Color3.fromRGB(42, 74, 115), 10)
 	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 131, 80, 26, Color3.fromRGB(70, 48, 52), 10)
+	ui.bagBtn = makeBtn(systemPage, "🎒 กระเป๋าของแต่งปืน (ทุกที่)", 10, 162, 256, 26, Color3.fromRGB(36, 118, 140), 11)
 
 	local sysInfoBox = Instance.new("TextLabel")
-	sysInfoBox.Text = "📌 คีย์ลัด & วิธีใช้:\n• [F] = บิน | [G] = ยิงออโต้ | ปุ่ม 🕊️ = ซ่อน/แสดงเมนู\n• เกินมอนไม่ข้าม: พิมพ์ตัวเลขในช่องหรือกด -10/+10\n• ข้ามเวฟซ้อน: ปรับได้ 1-7 เวฟด้วยปุ่ม -1 / +1\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
-	sysInfoBox.Position = UDim2.new(0, 10, 0, 162)
-	sysInfoBox.Size = UDim2.new(0, 256, 0, 116)
+	sysInfoBox.Text = "📌 คีย์ลัด: [F]=บิน | [G]=ยิงออโต้ | 🕊️=ซ่อน/แสดง\n• เกินมอนไม่ข้าม: พิมพ์เลขหรือ -10/+10 | ซ้อน: -1/+1\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
+	sysInfoBox.Position = UDim2.new(0, 10, 0, 193)
+	sysInfoBox.Size = UDim2.new(0, 256, 0, 88)
 	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 	sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
 	sysInfoBox.Font = Enum.Font.Gotham
@@ -1535,7 +1568,7 @@ do
 	local siPad = Instance.new("UIPadding")
 	siPad.PaddingLeft = UDim.new(0, 8)
 	siPad.PaddingRight = UDim.new(0, 8)
-	siPad.PaddingTop = UDim.new(0, 6)
+	siPad.PaddingTop = UDim.new(0, 5)
 	siPad.Parent = sysInfoBox
 	local siCorner = Instance.new("UICorner")
 	siCorner.CornerRadius = UDim.new(0, 6)
@@ -1553,6 +1586,321 @@ do
 	tipLabel.TextSize = 9
 	tipLabel.Font = Enum.Font.Gotham
 	tipLabel.Parent = mainFrame
+
+	-- ==========================================
+	-- หน้าต่างกระเป๋าของแต่งปืน (เปิดดูได้จากทุกที่)
+	-- ==========================================
+	local bagFrame = Instance.new("Frame")
+	bagFrame.Name = "AttachmentBagFrame"
+	bagFrame.Size = UDim2.new(0, 340, 0, 380)
+	bagFrame.Position = UDim2.new(0, 348, 0.22, 0)
+	bagFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+	bagFrame.BorderSizePixel = 0
+	bagFrame.Active = true
+	bagFrame.Visible = false
+	bagFrame.ClipsDescendants = true
+	bagFrame.Parent = screenGui
+	ui.bagFrame = bagFrame
+
+	local bagCorner = Instance.new("UICorner")
+	bagCorner.CornerRadius = UDim.new(0, 8)
+	bagCorner.Parent = bagFrame
+
+	local bagStroke = Instance.new("UIStroke")
+	bagStroke.Color = Color3.fromRGB(60, 130, 165)
+	bagStroke.Thickness = 1.5
+	bagStroke.Parent = bagFrame
+
+	local bagTopBar = Instance.new("Frame")
+	bagTopBar.Size = UDim2.new(1, 0, 0, 30)
+	bagTopBar.BackgroundColor3 = Color3.fromRGB(15, 17, 24)
+	bagTopBar.BorderSizePixel = 0
+	bagTopBar.Parent = bagFrame
+	ui.bagTopBar = bagTopBar
+
+	local bagTitle = Instance.new("TextLabel")
+	bagTitle.Text = "🎒 กระเป๋าของแต่งปืน (ทุกที่)"
+	bagTitle.Size = UDim2.new(1, -64, 1, 0)
+	bagTitle.Position = UDim2.new(0, 10, 0, 0)
+	bagTitle.BackgroundTransparency = 1
+	bagTitle.TextColor3 = Color3.fromRGB(240, 245, 255)
+	bagTitle.TextSize = 12
+	bagTitle.Font = Enum.Font.GothamBold
+	bagTitle.TextXAlignment = Enum.TextXAlignment.Left
+	bagTitle.Parent = bagTopBar
+
+	local bagRefreshBtn = makeBtn(bagTopBar, "🔄", 282, 4, 24, 22, Color3.fromRGB(40, 75, 110), 11)
+	local bagCloseBtn = makeBtn(bagTopBar, "X", 312, 4, 22, 22, Color3.fromRGB(55, 42, 48), 11)
+
+	local bagFilterAll = makeBtn(bagFrame, "ทั้งหมด", 10, 34, 104, 24, Color3.fromRGB(50, 120, 225), 10)
+	local bagFilterLoose = makeBtn(bagFrame, "ว่างในกระเป๋า", 118, 34, 104, 24, Color3.fromRGB(32, 36, 48), 10)
+	local bagFilterMounted = makeBtn(bagFrame, "ติดปืนอยู่", 226, 34, 104, 24, Color3.fromRGB(32, 36, 48), 10)
+
+	local bagSummary = makeLabel(bagFrame, "กำลังโหลดข้อมูล...", 10, 62, 320, 20, Color3.fromRGB(26, 30, 40), Color3.fromRGB(170, 215, 245), 10)
+
+	local bagScroll = Instance.new("ScrollingFrame")
+	bagScroll.Position = UDim2.new(0, 10, 0, 86)
+	bagScroll.Size = UDim2.new(0, 320, 0, 286)
+	bagScroll.BackgroundColor3 = Color3.fromRGB(16, 18, 25)
+	bagScroll.BorderSizePixel = 0
+	bagScroll.ScrollBarThickness = 5
+	bagScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	bagScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	bagScroll.Parent = bagFrame
+
+	local bsCorner = Instance.new("UICorner")
+	bsCorner.CornerRadius = UDim.new(0, 6)
+	bsCorner.Parent = bagScroll
+
+	local bsLayout = Instance.new("UIListLayout")
+	bsLayout.Padding = UDim.new(0, 5)
+	bsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	bsLayout.Parent = bagScroll
+
+	local bsPad = Instance.new("UIPadding")
+	bsPad.PaddingTop = UDim.new(0, 6)
+	bsPad.PaddingBottom = UDim.new(0, 6)
+	bsPad.PaddingLeft = UDim.new(0, 6)
+	bsPad.PaddingRight = UDim.new(0, 8)
+	bsPad.Parent = bagScroll
+
+	local bagFilter = "All"
+	local cachedInventarCfg = nil
+	local slotLabelMap = {
+		Visier = "Sight (กล้องเล็ง)",
+		Muendung = "Silencer (ปลายปืน)",
+		Laser = "Laser (เลเซอร์)",
+		Magazin = "Magazine (แม็ก)",
+		Vordergriff = "Foregrip (กริปหน้า)",
+		Hintergriff = "Rear Grip (ด้าม)",
+		Schulterstuetze = "Stock (พานท้าย)",
+	}
+
+	local function updateFilterBtns()
+		local map = {
+			All = bagFilterAll,
+			Loose = bagFilterLoose,
+			Mounted = bagFilterMounted,
+		}
+		for k, b in pairs(map) do
+			if k == bagFilter then
+				b.BackgroundColor3 = Color3.fromRGB(50, 120, 225)
+				b.TextColor3 = Color3.fromRGB(255, 255, 255)
+			else
+				b.BackgroundColor3 = Color3.fromRGB(32, 36, 48)
+				b.TextColor3 = Color3.fromRGB(175, 182, 198)
+			end
+		end
+	end
+
+	local function renderAttachmentBag()
+		for _, child in ipairs(bagScroll:GetChildren()) do
+			if child:IsA("Frame") or child:IsA("TextLabel") then
+				child:Destroy()
+			end
+		end
+
+		local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+		local weaponsRem = gr and gr:FindFirstChild("Weapons")
+		local getInv = weaponsRem and weaponsRem:FindFirstChild("GetInventory")
+		if not getInv or not getInv:IsA("RemoteFunction") then
+			bagSummary.Text = "ไม่พบรีโมต GetInventory"
+			return
+		end
+
+		bagSummary.Text = "กำลังโหลดข้อมูลจากเซิร์ฟเวอร์..."
+		local ok, inv = pcall(function()
+			return getInv:InvokeServer()
+		end)
+		if not ok or type(inv) ~= "table" then
+			bagSummary.Text = "โหลดข้อมูลไม่สำเร็จ ลองกด 🔄 อีกครั้ง"
+			return
+		end
+
+		if not cachedInventarCfg then
+			pcall(function()
+				local gm = ReplicatedStorage:FindFirstChild("GameModules")
+				if gm and gm:FindFirstChild("InventarConfig") then
+					cachedInventarCfg = require(gm.InventarConfig)
+				end
+			end)
+		end
+		local raritiesTbl = cachedInventarCfg and cachedInventarCfg.Rarities or {}
+
+		local weaponMap = {}
+		if type(inv.Weapons) == "table" then
+			for wUid, w in pairs(inv.Weapons) do
+				weaponMap[wUid] = string.format("%s (%s)", tostring(w.WeaponId or "?"), tostring(w.Rarity or "?"))
+			end
+		end
+
+		local items = {}
+		local looseCount, mountedCount = 0, 0
+		if type(inv.Attachments) == "table" then
+			for uid, a in pairs(inv.Attachments) do
+				local isMounted = (a.MountedOn ~= nil)
+				if isMounted then mountedCount += 1 else looseCount += 1 end
+
+				local include = (bagFilter == "All")
+					or (bagFilter == "Loose" and not isMounted)
+					or (bagFilter == "Mounted" and isMounted)
+				if include then
+					local rInfo = raritiesTbl[a.Rarity]
+					table.insert(items, {
+						uid = uid,
+						att = a,
+						rank = rInfo and rInfo.Rank or 0,
+						color = (rInfo and typeof(rInfo.Color) == "Color3") and rInfo.Color or Color3.fromRGB(190, 195, 210),
+						mountedName = isMounted and (weaponMap[a.MountedOn] or "ติดปืนอื่น") or nil,
+						isOnEquipped = (isMounted and a.MountedOn == inv.EquippedWeaponUID),
+					})
+				end
+			end
+		end
+
+		table.sort(items, function(x, y)
+			if x.rank ~= y.rank then return x.rank > y.rank end
+			local xm = x.mountedName and 1 or 0
+			local ym = y.mountedName and 1 or 0
+			if xm ~= ym then return xm < ym end
+			return tostring(x.att.Type or "") < tostring(y.att.Type or "")
+		end)
+
+		local eqName = (inv.EquippedWeaponUID and weaponMap[inv.EquippedWeaponUID]) or "-"
+		local totalCount = looseCount + mountedCount
+		local cap = tonumber(inv.AttachmentLimit) or 0
+		bagTitle.Text = string.format("🎒 ของแต่งปืน (%d/%d) | ว่าง:%d", totalCount, cap, looseCount)
+		bagSummary.Text = string.format("ถือ: %s | แสดง %d ชิ้น", eqName, #items)
+
+		if #items == 0 then
+			local emptyLbl = Instance.new("TextLabel")
+			emptyLbl.Size = UDim2.new(1, 0, 0, 48)
+			emptyLbl.BackgroundTransparency = 1
+			emptyLbl.Text = "ไม่มีของแต่งปืนในหมวดนี้"
+			emptyLbl.TextColor3 = Color3.fromRGB(150, 160, 180)
+			emptyLbl.Font = Enum.Font.GothamBold
+			emptyLbl.TextSize = 11
+			emptyLbl.Parent = bagScroll
+			return
+		end
+
+		for idx, entry in ipairs(items) do
+			local a = entry.att
+			local card = Instance.new("Frame")
+			card.Size = UDim2.new(1, 0, 0, 0)
+			card.AutomaticSize = Enum.AutomaticSize.Y
+			card.BackgroundColor3 = Color3.fromRGB(27, 31, 42)
+			card.BorderSizePixel = 0
+			card.LayoutOrder = idx
+			card.Parent = bagScroll
+
+			local cCorner = Instance.new("UICorner")
+			cCorner.CornerRadius = UDim.new(0, 6)
+			cCorner.Parent = card
+
+			local bar = Instance.new("Frame")
+			bar.Size = UDim2.new(0, 4, 1, -8)
+			bar.Position = UDim2.new(0, 3, 0, 4)
+			bar.BackgroundColor3 = entry.color
+			bar.BorderSizePixel = 0
+			bar.Parent = card
+
+			local barCorner = Instance.new("UICorner")
+			barCorner.CornerRadius = UDim.new(0, 2)
+			barCorner.Parent = bar
+
+			local inner = Instance.new("Frame")
+			inner.Size = UDim2.new(1, -12, 0, 0)
+			inner.Position = UDim2.new(0, 11, 0, 0)
+			inner.BackgroundTransparency = 1
+			inner.AutomaticSize = Enum.AutomaticSize.Y
+			inner.Parent = card
+
+			local cPad = Instance.new("UIPadding")
+			cPad.PaddingTop = UDim.new(0, 5)
+			cPad.PaddingBottom = UDim.new(0, 5)
+			cPad.PaddingRight = UDim.new(0, 6)
+			cPad.Parent = inner
+
+			local cList = Instance.new("UIListLayout")
+			cList.Padding = UDim.new(0, 2)
+			cList.SortOrder = Enum.SortOrder.LayoutOrder
+			cList.Parent = inner
+
+			local slotTxt = slotLabelMap[a.Type] or tostring(a.Type or "?")
+			local lockTxt = a.Locked and " 🔒" or ""
+			local statusTxt = entry.mountedName
+				and ((entry.isOnEquipped and " [ถืออยู่: " or " [ติด: ") .. entry.mountedName .. "]")
+				or " [ว่างในกระเป๋า]"
+
+			local headerLbl = Instance.new("TextLabel")
+			headerLbl.Size = UDim2.new(1, 0, 0, 0)
+			headerLbl.AutomaticSize = Enum.AutomaticSize.Y
+			headerLbl.BackgroundTransparency = 1
+			headerLbl.TextWrapped = true
+			headerLbl.TextXAlignment = Enum.TextXAlignment.Left
+			headerLbl.Font = Enum.Font.GothamBold
+			headerLbl.TextSize = 10
+			headerLbl.TextColor3 = entry.color
+			headerLbl.Text = string.format("%s • %s%s%s", slotTxt, tostring(a.Rarity or "?"), statusTxt, lockTxt)
+			headerLbl.LayoutOrder = 1
+			headerLbl.Parent = inner
+
+			local statParts = {}
+			if type(a.Stats) == "table" then
+				for _, st in ipairs(a.Stats) do
+					table.insert(statParts, string.format("%s: %s", tostring(st.Stat or "?"), tostring(st.Grade or "?")))
+				end
+			end
+			local statsLbl = Instance.new("TextLabel")
+			statsLbl.Size = UDim2.new(1, 0, 0, 0)
+			statsLbl.AutomaticSize = Enum.AutomaticSize.Y
+			statsLbl.BackgroundTransparency = 1
+			statsLbl.TextWrapped = true
+			statsLbl.TextXAlignment = Enum.TextXAlignment.Left
+			statsLbl.Font = Enum.Font.Gotham
+			statsLbl.TextSize = 9
+			statsLbl.TextColor3 = Color3.fromRGB(205, 215, 230)
+			statsLbl.Text = (#statParts > 0) and table.concat(statParts, " | ") or "ไม่มีสเตตัส"
+			statsLbl.LayoutOrder = 2
+			statsLbl.Parent = inner
+
+			if type(a.Kern) == "table" and a.Kern.Stat then
+				local kernLbl = Instance.new("TextLabel")
+				kernLbl.Size = UDim2.new(1, 0, 0, 0)
+				kernLbl.AutomaticSize = Enum.AutomaticSize.Y
+				kernLbl.BackgroundTransparency = 1
+				kernLbl.TextWrapped = true
+				kernLbl.TextXAlignment = Enum.TextXAlignment.Left
+				kernLbl.Font = Enum.Font.GothamBold
+				kernLbl.TextSize = 9
+				kernLbl.TextColor3 = Color3.fromRGB(115, 235, 255)
+				kernLbl.Text = string.format("💠 Trait: %s (Lv.%s)", tostring(a.Kern.Stat), tostring(a.Kern.Tier or "?"))
+				kernLbl.LayoutOrder = 3
+				kernLbl.Parent = inner
+			end
+		end
+	end
+
+	ui.refreshAttachmentBag = function()
+		task.spawn(renderAttachmentBag)
+	end
+
+	bagRefreshBtn.MouseButton1Click:Connect(function()
+		ui.refreshAttachmentBag()
+	end)
+	bagCloseBtn.MouseButton1Click:Connect(function()
+		bagFrame.Visible = false
+	end)
+	bagFilterAll.MouseButton1Click:Connect(function()
+		bagFilter = "All"; updateFilterBtns(); ui.refreshAttachmentBag()
+	end)
+	bagFilterLoose.MouseButton1Click:Connect(function()
+		bagFilter = "Loose"; updateFilterBtns(); ui.refreshAttachmentBag()
+	end)
+	bagFilterMounted.MouseButton1Click:Connect(function()
+		bagFilter = "Mounted"; updateFilterBtns(); ui.refreshAttachmentBag()
+	end)
 end
 
 -- ==========================================
@@ -1583,8 +1931,11 @@ local function saveConfig(showFeedback)
 		isFlyFollow = isFlyFollow,
 		followDist = followDist,
 		followHeight = followHeight,
+		isRaidDodge = raidDodge.enabled,
+		raidDodgeHeight = raidDodge.height,
 		isChainAll = isChainAll,
 		isAutoReplay = isAutoReplay,
+		isRaidReplay = raidDodge.autoReplay,
 		isAntiAfk = isAntiAfk,
 		targetPriority = targetPriority,
 		isHitboxExpand = isHitboxExpand,
@@ -1639,7 +1990,7 @@ end
 -- อัปเดต UI และระบบควบคุม
 -- ==========================================
 local function updateFloatStroke()
-	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or (autoSkipMode ~= "Off") or isFlyFollow or isChainAll or isRapidFire or isInstantReload or isAutoReplay then
+	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or (autoSkipMode ~= "Off") or isFlyFollow or raidDodge.enabled or raidDodge.autoReplay or isChainAll or isRapidFire or isInstantReload or isAutoReplay then
 		ui.floatStroke.Color = Color3.fromRGB(45, 175, 85)
 	else
 		ui.floatStroke.Color = Color3.fromRGB(175, 55, 55)
@@ -1868,6 +2219,827 @@ local function setFlyFollowState(enabled)
 	saveConfig()
 end
 
+do
+	local function setRaidDodgeUi()
+		if raidDodge.enabled then
+			ui.raidDodgeBtn.BackgroundColor3 = Color3.fromRGB(38, 155, 110)
+			ui.raidDodgeBtn.Text = "🛡️ หลบสกิล Raid: เปิด"
+		else
+			ui.raidDodgeBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+			ui.raidDodgeBtn.Text = "🛡️ หลบสกิล Raid: ปิด"
+			ui.raidDodgeStatus.Text = "🛡️ Raid: ปิดอยู่ (ปรับความสูงบินหลบด้านบนได้)"
+			ui.raidDodgeStatus.TextColor3 = Color3.fromRGB(170, 215, 200)
+		end
+		ui.raidHeightLabel.Text = tostring(raidDodge.height) .. "m"
+	end
+
+	function raidDodge.setState(enabled)
+		raidDodge.enabled = enabled
+		if raidDodge.enabled then
+			if raidDodge.isInRaid() and not isFlying then
+				setFlyState(true)
+			end
+		else
+			raidDodge.targetPos = nil
+			raidDodge.inDanger = false
+		end
+		setRaidDodgeUi()
+		updateFloatStroke()
+		saveConfig()
+	end
+
+	function raidDodge.setHeight(val)
+		raidDodge.height = math.clamp(math.floor(val), raidDodge.minHeight, raidDodge.maxHeight)
+		setRaidDodgeUi()
+		saveConfig()
+	end
+
+	function raidDodge.setAutoReplayState(enabled)
+		raidDodge.autoReplay = enabled
+		if raidDodge.autoReplay then
+			ui.raidReplayBtn.BackgroundColor3 = Color3.fromRGB(50, 155, 95)
+			ui.raidReplayBtn.Text = "👑 เล่นซ้ำ Raid: เปิด"
+		else
+			ui.raidReplayBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+			ui.raidReplayBtn.Text = "👑 เล่นซ้ำ Raid: ปิด"
+		end
+		updateFloatStroke()
+		saveConfig()
+	end
+
+	function raidDodge.firePlayAgain(now)
+		now = now or os.clock()
+		if raidDodge.votedThisRound and (now - raidDodge.lastReplayAt < 8.0) then
+			return
+		end
+		if now - raidDodge.lastReplayAt < 2.0 then
+			return
+		end
+		local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+		local raidFolder = gr and gr:FindFirstChild("Raid")
+		local wahl = raidFolder and raidFolder:FindFirstChild("Wahl")
+		if wahl and wahl:IsA("RemoteEvent") then
+			raidDodge.lastReplayAt = now
+			raidDodge.votedThisRound = true
+			pcall(function()
+				wahl:FireServer("Nochmal")
+			end)
+		end
+	end
+
+	function raidDodge.tryAutoReplay(now)
+		if not raidDodge.autoReplay then return end
+		local rz = workspace:GetAttribute("RaidZustand")
+		if rz == "Kampf" then
+			raidDodge.votedThisRound = false
+			return
+		end
+		if raidDodge.votedThisRound then return end
+		local pg = player:FindFirstChild("PlayerGui")
+		local raidEnde = pg and pg:FindFirstChild("RaidEnde")
+		local endOpen = raidEnde and raidEnde:IsA("ScreenGui") and raidEnde.Enabled == true
+		local wahlBis = workspace:GetAttribute("RaidWahlBis")
+		local voteOpen = (type(wahlBis) == "number" and wahlBis > workspace:GetServerTimeNow())
+		if endOpen or voteOpen then
+			raidDodge.firePlayAgain(now)
+		end
+	end
+
+	function raidDodge.clearAll()
+		table.clear(raidDodge.zones)
+		table.clear(raidDodge.effects)
+		raidDodge.targetPos = nil
+		raidDodge.inDanger = false
+		raidDodge.groundY = nil
+	end
+
+	function raidDodge.isInRaid()
+		if workspace:GetAttribute("RaidZustand") == "Kampf" then
+			return true
+		end
+		local rk = workspace:FindFirstChild("RaidKampf")
+		if rk and (#rk:GetChildren() > 0 or workspace:GetAttribute("RaidBoss") ~= nil) then
+			return true
+		end
+		if next(raidDodge.zones) ~= nil or next(raidDodge.effects) ~= nil then
+			return true
+		end
+		return false
+	end
+
+	local function getBossRootAndLook()
+		local rk = workspace:FindFirstChild("RaidKampf")
+		local rb = rk and rk:FindFirstChild("RaidBoss")
+		if not rb then return nil, nil end
+		local bHrp = rb:FindFirstChild("HumanoidRootPart") or rb.PrimaryPart
+		if not bHrp or not bHrp:IsA("BasePart") then return nil, nil end
+		local lv = bHrp.CFrame.LookVector
+		local flatLook = Vector3.new(lv.X, 0, lv.Z)
+		if flatLook.Magnitude > 0.01 then
+			flatLook = flatLook.Unit
+		else
+			flatLook = Vector3.new(0, 0, 1)
+		end
+		return bHrp.Position, flatLook
+	end
+
+	function raidDodge.getArenaCenter()
+		local attr = workspace:GetAttribute("RaidMitte")
+		if typeof(attr) == "Vector3" then
+			return attr
+		end
+		local bossPos = getBossRootAndLook()
+		if bossPos then
+			return bossPos
+		end
+		return Vector3.new(50000, 0, 0)
+	end
+
+	local function findActiveArena()
+		for _, c in ipairs(workspace:GetChildren()) do
+			if string.sub(c.Name, 1, 9) == "RaidArena" then
+				return c
+			end
+		end
+		return nil
+	end
+
+	function raidDodge.getCeilingY()
+		local arena = findActiveArena()
+		local beg = arena and arena:FindFirstChild("Begrenzung")
+		local deckel = beg and beg:FindFirstChild("Deckel")
+		if deckel and deckel:IsA("BasePart") then
+			return deckel.Position.Y - deckel.Size.Y * 0.5 - 5
+		end
+		return nil
+	end
+
+	function raidDodge.getGroundY(centerXZ)
+		if type(raidDodge.groundY) == "number" then
+			return raidDodge.groundY
+		end
+		local c = centerXZ or raidDodge.getArenaCenter()
+		local arena = findActiveArena()
+		local floorModel = arena and arena:FindFirstChild("Arena")
+		if floorModel then
+			local fParams = RaycastParams.new()
+			fParams.FilterType = Enum.RaycastFilterType.Include
+			fParams.IgnoreWater = true
+			fParams.FilterDescendantsInstances = { floorModel }
+			local fHit = workspace:Raycast(Vector3.new(c.X, c.Y + 45, c.Z), Vector3.new(0, -140, 0), fParams)
+			if fHit then
+				return fHit.Position.Y
+			end
+		end
+
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.IgnoreWater = true
+		local ex = getRayExcludeList()
+		local list = {}
+		for _, inst in ipairs(ex) do table.insert(list, inst) end
+		for _, fn in ipairs({ "Zombies", "RaidKampf", "RaidEffekte", "GeschosseLokal" }) do
+			local f = workspace:FindFirstChild(fn)
+			if f then table.insert(list, f) end
+		end
+		if arena then
+			for _, exclName in ipairs({ "Begrenzung", "Kulisse" }) do
+				local ef = arena:FindFirstChild(exclName)
+				if ef then table.insert(list, ef) end
+			end
+		end
+		params.FilterDescendantsInstances = list
+		local hit = workspace:Raycast(Vector3.new(c.X, c.Y + 45, c.Z), Vector3.new(0, -140, 0), params)
+		if hit then
+			return hit.Position.Y
+		end
+		return c.Y
+	end
+
+	local function dirFromDeg(deg)
+		local r = math.rad(deg)
+		return math.cos(r), -math.sin(r)
+	end
+
+	local function degFromXZ(dx, dz)
+		return math.deg(math.atan2(-dz, dx))
+	end
+
+	local function angDiffDeg(a, b)
+		local d = (a - b) % 360
+		if d > 180 then d -= 360 end
+		return math.abs(d)
+	end
+
+	local function isInSectorAngle(ang, a0, a1, padDeg)
+		local diff = a1 - a0
+		if math.abs(diff) >= 359.9 then
+			return true
+		end
+		if diff >= 0 then
+			local rel = (ang - a0) % 360
+			return rel <= (diff + padDeg) or rel >= (360 - padDeg)
+		else
+			local rel = (ang - a1) % 360
+			return rel <= (-diff + padDeg) or rel >= (360 - padDeg)
+		end
+	end
+
+	local function checkFormXZ(px, pz, form, margin)
+		if type(form) ~= "table" then return false, 0 end
+		local art = form.Art
+		if art == "Kreis" and typeof(form.Mitte) == "Vector3" then
+			local dx, dz = px - form.Mitte.X, pz - form.Mitte.Z
+			local r = (tonumber(form.R) or 10) + margin
+			local d = math.sqrt(dx * dx + dz * dz)
+			if d <= r then
+				return true, (r - d)
+			end
+		elseif art == "Ring" and typeof(form.Mitte) == "Vector3" then
+			local dx, dz = px - form.Mitte.X, pz - form.Mitte.Z
+			local d = math.sqrt(dx * dx + dz * dz)
+			local r0 = tonumber(form.R0) or 0
+			local r1 = tonumber(form.R1) or 80
+			if d <= r1 + margin and (r0 <= 0.01 or d >= math.max(0, r0 - margin)) then
+				local pen = math.min((r1 + margin) - d, (r0 <= 0.01) and (r1 + margin - d) or (d - (r0 - margin)))
+				return true, math.max(0, pen)
+			end
+		elseif art == "Sektor" and typeof(form.Mitte) == "Vector3" then
+			local dx, dz = px - form.Mitte.X, pz - form.Mitte.Z
+			local d = math.sqrt(dx * dx + dz * dz)
+			local r0 = tonumber(form.R0) or 0
+			local r1 = tonumber(form.R1) or 80
+			if d <= r1 + margin and d >= math.max(0, r0 - margin) then
+				if r0 <= 0.01 and d <= margin then
+					return true, margin - d
+				end
+				local ang = degFromXZ(dx, dz)
+				local padDeg = math.deg(margin / math.max(d, 4))
+				if isInSectorAngle(ang, tonumber(form.A0) or 0, tonumber(form.A1) or 360, padDeg) then
+					return true, math.min(r1 + margin - d, math.max(1, d - (r0 - margin)))
+				end
+			end
+		elseif art == "Streifen" and typeof(form.Start) == "Vector3" then
+			local ux, uz = dirFromDeg(tonumber(form.Winkel) or 0)
+			local dx, dz = px - form.Start.X, pz - form.Start.Z
+			local proj = dx * ux + dz * uz
+			local side = math.abs(dx * (-uz) + dz * ux)
+			local laenge = tonumber(form.Laenge) or 80
+			local halfW = (tonumber(form.Breite) or 10) * 0.5 + margin
+			if proj >= -margin and proj <= laenge + margin and side <= halfW then
+				return true, (halfW - side)
+			end
+		end
+		return false, 0
+	end
+
+	local function pruneExpired(now, serverNow)
+		for id, z in pairs(raidDodge.zones) do
+			if now > z.expiresAt then
+				raidDodge.zones[id] = nil
+			end
+		end
+		for id, eff in pairs(raidDodge.effects) do
+			if eff.expiresAt and now > eff.expiresAt then
+				raidDodge.effects[id] = nil
+			elseif eff.kind == "Strahl" and (serverNow - eff.start) > eff.dauer then
+				raidDodge.effects[id] = nil
+			elseif eff.kind == "Spirale" and (serverNow - eff.start) > (eff.vor + eff.dauer) then
+				raidDodge.effects[id] = nil
+			elseif eff.kind == "Kuppel" and (serverNow - eff.start) > (eff.dauer + 0.35) then
+				raidDodge.effects[id] = nil
+			elseif eff.kind == "Welle" and (eff.r0 + eff.geschw * (serverNow - eff.start)) > eff.r1 + 5 then
+				raidDodge.effects[id] = nil
+			end
+		end
+	end
+
+	local function collectUntrackedEffekteParts()
+		local folder = workspace:FindFirstChild("RaidEffekte")
+		if not folder then return nil, nil end
+		local reds, greens = nil, nil
+		for _, child in ipairs(folder:GetChildren()) do
+			local zId = string.match(child.Name, "^Zone(.+)$")
+			if zId and not raidDodge.zones[tonumber(zId) or zId] then
+				for _, p in ipairs(child:GetDescendants()) do
+					if p:IsA("BasePart") then
+						local c = p.Color
+						if c.G > 0.7 and c.R < 0.45 then
+							greens = greens or {}
+							table.insert(greens, p)
+						elseif c.R > 0.7 and c.G < 0.45 and (p.Size.X >= 1.5 or p.Size.Y >= 1.5 or p.Size.Z >= 1.5) then
+							reds = reds or {}
+							table.insert(reds, p)
+						end
+					end
+				end
+			end
+		end
+		return reds, greens
+	end
+
+	local function scorePoint(px, pz, checkY, now, serverNow, arenaCenter, groundY, bossPos, bossLook, wallOverlap, untrackedReds, untrackedGreens)
+		local penalty = 0
+		local hardDanger = false
+		local reason = nil
+		local buf = raidDodge.safetyBuffer
+
+		local adx, adz = px - arenaCenter.X, pz - arenaCenter.Z
+		local arenaDist = math.sqrt(adx * adx + adz * adz)
+		if arenaDist > raidDodge.arenaRadius then
+			penalty += 50000 + (arenaDist - raidDodge.arenaRadius) * 200
+			hardDanger = true
+			reason = "ขอบสนาม"
+		end
+
+		local greenZones = {}
+		local hasAlles = false
+		for _, z in pairs(raidDodge.zones) do
+			if z.stil == "Gruen" and type(z.form) == "table" and typeof(z.form.Mitte) == "Vector3" then
+				table.insert(greenZones, z)
+			elseif type(z.form) == "table" then
+				if z.form.Art == "Alles" then
+					hasAlles = true
+				else
+					local hit, depth = checkFormXZ(px, pz, z.form, buf)
+					if hit then
+						penalty += 12000 + depth * 120
+						hardDanger = true
+						reason = reason or ("โซน " .. tostring(z.form.Art or "อันตราย"))
+					end
+				end
+			end
+		end
+
+		if untrackedGreens and #greenZones == 0 then
+			local insideAny = false
+			for _, gp in ipairs(untrackedGreens) do
+				local lp = gp.CFrame:PointToObjectSpace(Vector3.new(px, gp.Position.Y, pz))
+				if gp.Shape == Enum.PartType.Cylinder then
+					local r = math.max(0.5, (gp.Size.Y * 0.5) - 1.5)
+					if (lp.Y * lp.Y + lp.Z * lp.Z) <= r * r then
+						insideAny = true
+						break
+					end
+				elseif math.abs(lp.X) <= gp.Size.X * 0.5 - 1 and math.abs(lp.Z) <= gp.Size.Z * 0.5 - 1 then
+					insideAny = true
+					break
+				end
+			end
+			if not insideAny and hasAlles then
+				penalty += 25000
+				hardDanger = true
+				reason = "ต้องเข้าวงเขียว"
+			end
+		end
+
+		if #greenZones > 0 and hasAlles then
+			local insideGreen = false
+			local minOutDist = math.huge
+			for _, gz in ipairs(greenZones) do
+				local m = gz.form.Mitte
+				local r = math.max(1, (tonumber(gz.form.R) or 10) - 1.5)
+				local d = math.sqrt((px - m.X)^2 + (pz - m.Z)^2)
+				if d <= r then
+					insideGreen = true
+					break
+				end
+				if (d - r) < minOutDist then
+					minOutDist = d - r
+				end
+			end
+			if not insideGreen then
+				penalty += 28000 + minOutDist * 200
+				hardDanger = true
+				reason = "เข้าวงเขียว!"
+			end
+		elseif hasAlles and #greenZones == 0 then
+			reason = reason or "สกิลทั้งสนาม"
+		end
+
+		if untrackedReds then
+			for _, rp in ipairs(untrackedReds) do
+				local lp = rp.CFrame:PointToObjectSpace(Vector3.new(px, rp.Position.Y, pz))
+				if rp.Shape == Enum.PartType.Cylinder then
+					local r = (rp.Size.Y * 0.5) + buf
+					local d = math.sqrt(lp.Y * lp.Y + lp.Z * lp.Z)
+					if d <= r then
+						penalty += 11000 + (r - d) * 100
+						hardDanger = true
+						reason = reason or "โซนแดง"
+					end
+				else
+					local hx, hz = rp.Size.X * 0.5 + buf, rp.Size.Z * 0.5 + buf
+					if math.abs(lp.X) <= hx and math.abs(lp.Z) <= hz then
+						penalty += 11000 + math.min(hx - math.abs(lp.X), hz - math.abs(lp.Z)) * 80
+						hardDanger = true
+						reason = reason or "โซนแดง"
+					end
+				end
+			end
+		end
+
+		for _, eff in pairs(raidDodge.effects) do
+			if eff.kind == "Strahl" and bossPos then
+				local baseT = serverNow - eff.start
+				local halfW = eff.breite * 0.5 + buf
+				for _, lt in ipairs({ 0, 0.16 }) do
+					local t = baseT + lt
+					if t <= eff.dauer then
+						for i = 0, math.max(0, eff.anzahl - 1) do
+							local ang = eff.winkel + i * 360 / math.max(1, eff.anzahl) + eff.geschw * t
+							local ux, uz = dirFromDeg(ang)
+							local dx, dz = px - bossPos.X, pz - bossPos.Z
+							local proj = dx * ux + dz * uz
+							local side = math.abs(dx * (-uz) + dz * ux)
+							if proj >= eff.r0 - buf and proj <= eff.r1 + buf and side <= halfW then
+								penalty += 14000 + (halfW - side) * 120
+								hardDanger = true
+								reason = reason or "เลเซอร์หมุน"
+								break
+							end
+						end
+					end
+				end
+			elseif eff.kind == "Welle" then
+				local baseT = serverNow - eff.start
+				local lowY = (not checkY) or (checkY < groundY + 13)
+				if lowY then
+					local dx, dz = px - eff.center.X, pz - eff.center.Z
+					local d = math.sqrt(dx * dx + dz * dz)
+					for _, lt in ipairs({ 0, 0.12 }) do
+						local r = eff.r0 + eff.geschw * (baseT + lt)
+						if r <= eff.r1 + 4 and math.abs(d - r) <= eff.breite * 0.5 + 3.5 then
+							penalty += 10500
+							hardDanger = true
+							reason = reason or "คลื่นพื้น"
+							break
+						end
+					end
+				end
+			elseif eff.kind == "Spirale" then
+				local baseT = serverNow - eff.start
+				local dx, dz = px - eff.center.X, pz - eff.center.Z
+				local d = math.sqrt(dx * dx + dz * dz)
+				if d >= eff.r0 - buf and d <= eff.r1 + buf then
+					local ang = degFromXZ(dx, dz)
+					local padDeg = math.deg(buf / math.max(d, 5))
+					for _, lt in ipairs({ 0, 0.15 }) do
+						local t = baseT + lt
+						if t <= eff.vor + eff.dauer then
+							for i = 0, math.max(0, eff.arme - 1) do
+								local armAng = eff.basis + eff.geschw * t + i * 120 + (d - 20) * 2.4
+								if angDiffDeg(ang, armAng) <= eff.halb + padDeg then
+									penalty += 12000
+									hardDanger = true
+									reason = reason or "พายุหมุน"
+									break
+								end
+							end
+						end
+					end
+				end
+			elseif eff.kind == "Kuppel" and eff.rot then
+				local t = math.max(0, serverNow - eff.start)
+				local curR = eff.r1 * math.clamp(t / math.max(0.1, eff.dauer), 0.2, 1) + 4
+				local dx, dz = px - eff.center.X, pz - eff.center.Z
+				local d = math.sqrt(dx * dx + dz * dz)
+				if d <= curR then
+					penalty += 15000 + (curR - d) * 150
+					hardDanger = true
+					reason = reason or "โดมแดง"
+				end
+			elseif eff.kind == "Folgen" then
+				local targetPlr = Players:GetPlayerByUserId(eff.userId)
+				local tHrp = targetPlr and targetPlr.Character and targetPlr.Character:FindFirstChild("HumanoidRootPart")
+				if tHrp then
+					if eff.userId ~= player.UserId then
+						local d = math.sqrt((px - tHrp.Position.X)^2 + (pz - tHrp.Position.Z)^2)
+						if d <= eff.r + 4 then
+							penalty += 9500 + (eff.r + 4 - d) * 80
+							hardDanger = true
+							reason = reason or "วงไล่เพื่อน"
+						end
+					else
+						local d = math.sqrt((px - tHrp.Position.X)^2 + (pz - tHrp.Position.Z)^2)
+						if d < 8 then
+							penalty += 1200
+							reason = reason or "หนีวงตามตัว"
+						end
+					end
+				end
+			elseif eff.kind == "Kernstrahl" and typeof(eff.pos) == "Vector3" then
+				local d = math.sqrt((px - eff.pos.X)^2 + (pz - eff.pos.Z)^2)
+				if d <= (eff.r or 9) + 3 then
+					penalty += 11000
+					hardDanger = true
+					reason = reason or "ลำแสงเจาะ"
+				end
+			end
+		end
+
+		if bossPos and not (hasAlles and #greenZones > 0) then
+			local dx, dz = px - bossPos.X, pz - bossPos.Z
+			local bDist = math.sqrt(dx * dx + dz * dz)
+			if bDist < raidDodge.minBossDist then
+				penalty += 4500 + (raidDodge.minBossDist - bDist) * 100
+				hardDanger = true
+				reason = reason or "บอสประชิด"
+			else
+				penalty += math.abs(bDist - 34) * 1.5
+			end
+			if bossLook and bDist > 1 then
+				local dotFront = (dx / bDist) * bossLook.X + (dz / bDist) * bossLook.Z
+				if dotFront > 0 then
+					penalty += dotFront * 45
+				else
+					penalty -= (-dotFront) * 35
+				end
+			end
+		end
+
+		if not isNoclip and wallOverlap and checkY then
+			if #workspace:GetPartBoundsInRadius(Vector3.new(px, checkY, pz), 1.6, wallOverlap) > 0 then
+				penalty += 9000
+				hardDanger = true
+			end
+		end
+
+		return penalty, hardDanger, reason
+	end
+
+	function raidDodge.computeDesiredPosition(hrpPos)
+		local now = os.clock()
+		local serverNow = workspace:GetServerTimeNow()
+		pruneExpired(now, serverNow)
+
+		local arenaCenter = raidDodge.getArenaCenter()
+		local groundY = raidDodge.getGroundY(arenaCenter)
+		local bossPos, bossLook = getBossRootAndLook()
+		local untrackedReds, untrackedGreens = collectUntrackedEffekteParts()
+		local wallOverlap = (not isNoclip) and buildWallOnlyOverlapParams() or nil
+
+		local hasAlles = false
+		local hasGreen = false
+		for _, z in pairs(raidDodge.zones) do
+			if z.stil == "Gruen" then hasGreen = true end
+			if type(z.form) == "table" and z.form.Art == "Alles" then hasAlles = true end
+		end
+		if untrackedGreens and #untrackedGreens > 0 then hasGreen = true end
+
+		local desiredY = groundY + raidDodge.height
+		if hasAlles and hasGreen then
+			desiredY = groundY + 6
+		elseif hasAlles and not hasGreen then
+			desiredY = groundY + math.max(raidDodge.height, 42)
+		end
+		local ceilingY = raidDodge.getCeilingY()
+		if ceilingY then
+			desiredY = math.min(desiredY, ceilingY)
+		end
+
+		local curPenalty, curDanger, curReason = scorePoint(
+			hrpPos.X, hrpPos.Z, desiredY, now, serverNow,
+			arenaCenter, groundY, bossPos, bossLook, wallOverlap,
+			untrackedReds, untrackedGreens
+		)
+
+		raidDodge.inDanger = curDanger
+		if curDanger then
+			raidDodge.activeLabel = "⚠️ หลบ: " .. (curReason or "สกิลบอส")
+		elseif hasAlles and hasGreen then
+			raidDodge.activeLabel = "🟩 ปลอดภัยในวงเขียว (" .. tostring(math.floor(desiredY - groundY + 0.5)) .. "m)"
+		else
+			raidDodge.activeLabel = "🟢 ปลอดภัย | สูง " .. tostring(math.floor(desiredY - groundY + 0.5)) .. "m"
+		end
+
+		-- ถ้าเปิดบินตามมอนด้วย และจุดบินตามมอนปลอดภัยดี ให้ใช้จุดบินตามมอนได้ (เว้นแต่ต้องเข้าวงเขียวหรือมีอันตราย)
+		if isFlyFollow and not curDanger and not (hasAlles and hasGreen) and currentTargetModel and currentAimPart and currentAimPart.Parent then
+			local followPos = computeFollowPosition(currentTargetModel, currentAimPart, hrpPos)
+			local followY = math.max(followPos.Y, desiredY)
+			if ceilingY then followY = math.min(followY, ceilingY) end
+			local fPen, fDanger = scorePoint(
+				followPos.X, followPos.Z, followY, now, serverNow,
+				arenaCenter, groundY, bossPos, bossLook, wallOverlap,
+				untrackedReds, untrackedGreens
+			)
+			if not fDanger and fPen < 500 then
+				raidDodge.targetPos = Vector3.new(followPos.X, followY, followPos.Z)
+				return raidDodge.targetPos, flySpeed, 2.0
+			end
+		end
+
+		local needRepick = curDanger
+		if not needRepick and raidDodge.targetPos then
+			local tPen, tDanger = scorePoint(
+				raidDodge.targetPos.X, raidDodge.targetPos.Z, desiredY, now, serverNow,
+				arenaCenter, groundY, bossPos, bossLook, wallOverlap,
+				untrackedReds, untrackedGreens
+			)
+			if tDanger or tPen > curPenalty + 200 then
+				needRepick = true
+			end
+		elseif not needRepick then
+			-- ถ้าปัจจุบันปลอดภัยแล้ว แค่ปรับระดับความสูงให้ตรง desiredY (หากต่างเกิน 3.5m)
+			if math.abs(hrpPos.Y - desiredY) > 3.5 then
+				return Vector3.new(hrpPos.X, desiredY, hrpPos.Z), flySpeed, 1.2
+			end
+			return nil, flySpeed, 1.2
+		end
+
+		if needRepick then
+			local bestX, bestZ, bestCost = hrpPos.X, hrpPos.Z, math.huge
+			local function tryCand(cx, cz)
+				local pen = scorePoint(
+					cx, cz, desiredY, now, serverNow,
+					arenaCenter, groundY, bossPos, bossLook, wallOverlap,
+					untrackedReds, untrackedGreens
+				)
+				local travel = math.sqrt((cx - hrpPos.X)^2 + (cz - hrpPos.Z)^2)
+				local cost = pen + travel * 2.2
+				if cost < bestCost then
+					bestCost = cost
+					bestX = cx
+					bestZ = cz
+				end
+			end
+
+			tryCand(hrpPos.X, hrpPos.Z)
+			for _, gz in pairs(raidDodge.zones) do
+				if gz.stil == "Gruen" and type(gz.form) == "table" and typeof(gz.form.Mitte) == "Vector3" then
+					tryCand(gz.form.Mitte.X, gz.form.Mitte.Z)
+				end
+			end
+			if untrackedGreens then
+				for _, gp in ipairs(untrackedGreens) do
+					tryCand(gp.Position.X, gp.Position.Z)
+				end
+			end
+			if bossPos and bossLook then
+				tryCand(bossPos.X - bossLook.X * 32, bossPos.Z - bossLook.Z * 32)
+			end
+			for _, rad in ipairs({ 12, 22, 34, 48 }) do
+				for deg = 0, 330, 30 do
+					local ux, uz = dirFromDeg(deg)
+					tryCand(hrpPos.X + ux * rad, hrpPos.Z + uz * rad)
+				end
+			end
+			for _, rad in ipairs({ 18, 36, 52, 60 }) do
+				for deg = 15, 345, 30 do
+					local ux, uz = dirFromDeg(deg)
+					tryCand(arenaCenter.X + ux * rad, arenaCenter.Z + uz * rad)
+				end
+			end
+
+			raidDodge.targetPos = Vector3.new(bestX, desiredY, bestZ)
+		end
+
+		local speedBoost = curDanger and math.max(flySpeed, 125) or flySpeed
+		return Vector3.new(raidDodge.targetPos.X, desiredY, raidDodge.targetPos.Z), speedBoost, 1.5
+	end
+
+	-- ฟัง Event จากเซิร์ฟเวอร์โหมด Raid (GameRemotes.Raid.Ereignis)
+	pcall(function()
+		local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+		local raidFolder = gr and gr:FindFirstChild("Raid")
+		local ereignis = raidFolder and raidFolder:FindFirstChild("Ereignis")
+		if ereignis and ereignis:IsA("RemoteEvent") then
+			table.insert(connections, ereignis.OnClientEvent:Connect(function(evName, data)
+				if type(evName) ~= "string" then return end
+				if evName == "Start" then
+					raidDodge.clearAll()
+					raidDodge.votedThisRound = false
+					if type(data) == "table" and type(data.BodenY) == "number" then
+						raidDodge.groundY = data.BodenY
+					end
+				elseif evName == "Aufraeumen" then
+					raidDodge.clearAll()
+				elseif evName == "Ende" then
+					raidDodge.clearAll()
+					if raidDodge.autoReplay then
+						local waitSec = (type(data) == "table" and data.Ergebnis == "Sieg") and 4.3 or 0.9
+						task.delay(waitSec, function()
+							if raidDodge.autoReplay then
+								raidDodge.firePlayAgain(os.clock())
+							end
+						end)
+					end
+				elseif type(data) ~= "table" then
+					return
+				elseif evName == "Warnung" and data.Id ~= nil then
+					raidDodge.zones[data.Id] = {
+						id = data.Id,
+						stil = data.Stil,
+						form = data.Form,
+						startAt = os.clock(),
+						expiresAt = os.clock() + (tonumber(data.Dauer) or 2.5) + 0.6,
+					}
+				elseif evName == "Einschlag" and data.Id ~= nil then
+					local z = raidDodge.zones[data.Id]
+					if z then
+						z.expiresAt = math.min(z.expiresAt, os.clock() + 0.28)
+					end
+				elseif evName == "Weg" and data.Id ~= nil then
+					raidDodge.zones[data.Id] = nil
+					raidDodge.effects[data.Id] = nil
+				elseif evName == "Strahl" and data.Id ~= nil then
+					local d = tonumber(data.Dauer) or 6
+					raidDodge.effects[data.Id] = {
+						kind = "Strahl",
+						start = tonumber(data.Start) or workspace:GetServerTimeNow(),
+						dauer = d,
+						anzahl = tonumber(data.Anzahl) or 1,
+						winkel = tonumber(data.Winkel) or 0,
+						geschw = tonumber(data.Geschw) or 0,
+						r0 = tonumber(data.R0) or 0,
+						r1 = tonumber(data.R1) or 80,
+						breite = tonumber(data.Breite) or 6,
+						expiresAt = os.clock() + d + 0.35,
+					}
+				elseif evName == "Welle" and data.Id ~= nil then
+					local bossPos = getBossRootAndLook()
+					local center = bossPos or raidDodge.getArenaCenter()
+					local r0 = tonumber(data.R0) or 0
+					local r1 = tonumber(data.R1) or 80
+					local geschw = math.max(1, tonumber(data.Geschw) or 25)
+					local dur = math.abs(r1 - r0) / geschw + 0.5
+					raidDodge.effects[data.Id] = {
+						kind = "Welle",
+						center = center,
+						start = tonumber(data.Start) or workspace:GetServerTimeNow(),
+						r0 = r0,
+						r1 = r1,
+						geschw = geschw,
+						breite = tonumber(data.Breite) or 5,
+						expiresAt = os.clock() + dur,
+					}
+				elseif evName == "Spirale" and data.Id ~= nil then
+					local bossPos = getBossRootAndLook()
+					local center = bossPos or raidDodge.getArenaCenter()
+					local vor = tonumber(data.Vor) or 0
+					local dur = tonumber(data.Dauer) or 6
+					raidDodge.effects[data.Id] = {
+						kind = "Spirale",
+						center = center,
+						start = tonumber(data.Start) or workspace:GetServerTimeNow(),
+						vor = vor,
+						dauer = dur,
+						arme = tonumber(data.Arme) or 3,
+						r0 = tonumber(data.R0) or 0,
+						r1 = tonumber(data.R1) or 80,
+						basis = tonumber(data.Basis) or 0,
+						geschw = tonumber(data.Geschw) or 0,
+						halb = tonumber(data.Halb) or 15,
+						expiresAt = os.clock() + vor + dur + 0.35,
+					}
+				elseif evName == "Kuppel" and data.Id ~= nil then
+					local bossPos = getBossRootAndLook()
+					local center = bossPos or raidDodge.getArenaCenter()
+					local dur = tonumber(data.Dauer) or 6
+					raidDodge.effects[data.Id] = {
+						kind = "Kuppel",
+						center = center,
+						start = tonumber(data.Start) or workspace:GetServerTimeNow(),
+						dauer = dur,
+						r0 = tonumber(data.R0) or 0,
+						r1 = tonumber(data.R1) or 60,
+						rot = (data.Rot == true),
+						expiresAt = os.clock() + dur + 0.4,
+					}
+				elseif (evName == "KuppelPlatzt" or evName == "KuppelExplosion") and data.Id ~= nil then
+					raidDodge.effects[data.Id] = nil
+				elseif evName == "Folgen" and data.Id ~= nil then
+					local dur = tonumber(data.Dauer) or 4
+					raidDodge.effects[data.Id] = {
+						kind = "Folgen",
+						userId = data.UserId,
+						r = tonumber(data.R) or 10,
+						expiresAt = os.clock() + dur + 0.35,
+					}
+				elseif evName == "Kernstrahl" and data.Id ~= nil then
+					raidDodge.effects[data.Id] = {
+						kind = "Kernstrahl",
+						pos = data.Pos,
+						r = 9,
+						expiresAt = os.clock() + 12,
+					}
+				elseif evName == "KernstrahlPunkt" and data.Id ~= nil then
+					local eff = raidDodge.effects[data.Id]
+					if eff then
+						eff.pos = data.Pos
+					end
+				end
+			end))
+		end
+
+		table.insert(connections, workspace:GetAttributeChangedSignal("RaidZustand"):Connect(function()
+			if workspace:GetAttribute("RaidZustand") ~= "Kampf" then
+				raidDodge.clearAll()
+			end
+		end))
+	end)
+end
+
 local function setFollowDist(val)
 	followDist = math.clamp(math.floor(val), MIN_FOLLOW_DIST, MAX_FOLLOW_DIST)
 	ui.followDistLabel.Text = tostring(followDist) .. "m"
@@ -2006,10 +3178,10 @@ local function setAutoReplayState(enabled)
 	isAutoReplay = enabled
 	if isAutoReplay then
 		ui.autoReplayBtn.BackgroundColor3 = Color3.fromRGB(50, 155, 95)
-		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): เปิด"
+		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำ เวฟ: เปิด"
 	else
 		ui.autoReplayBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
-		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำอัตโนมัติ (Auto Replay): ปิด"
+		ui.autoReplayBtn.Text = "🔁 เล่นซ้ำ เวฟ: ปิด"
 	end
 	updateFloatStroke()
 	saveConfig()
@@ -2144,9 +3316,12 @@ local function applyConfigTable(cfg)
 		if type(cfg.isNoRecoil) == "boolean" then setNoRecoilState(cfg.isNoRecoil) end
 		if type(cfg.isMultishot) == "boolean" then setMultishotState(cfg.isMultishot) end
 		if type(cfg.isAutoReplay) == "boolean" then setAutoReplayState(cfg.isAutoReplay) end
+		if type(cfg.isRaidReplay) == "boolean" then raidDodge.setAutoReplayState(cfg.isRaidReplay) end
 		if type(cfg.isAntiAfk) == "boolean" then setAntiAfkState(cfg.isAntiAfk) end
 		if type(cfg.isAimLock) == "boolean" then setAimLockState(cfg.isAimLock) end
 		if type(cfg.isFlyFollow) == "boolean" then setFlyFollowState(cfg.isFlyFollow) end
+		if type(cfg.raidDodgeHeight) == "number" then raidDodge.setHeight(cfg.raidDodgeHeight) end
+		if type(cfg.isRaidDodge) == "boolean" then raidDodge.setState(cfg.isRaidDodge) end
 		if type(cfg.isFlying) == "boolean" then setFlyState(cfg.isFlying) end
 		if type(cfg.isAutoShoot) == "boolean" then setAutoShootState(cfg.isAutoShoot) end
 		if type(cfg.mainPos) == "table" and #cfg.mainPos == 4 then
@@ -2195,8 +3370,11 @@ local function resetConfig()
 		isFlyFollow = false,
 		followDist = 25,
 		followHeight = 15,
+		isRaidDodge = false,
+		raidDodgeHeight = 24,
 		isChainAll = false,
 		isAutoReplay = false,
+		isRaidReplay = false,
 		isAntiAfk = true,
 		targetPriority = "BaseNearest",
 		isHitboxExpand = false,
@@ -2241,6 +3419,9 @@ ui.minusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist 
 ui.plusFollowBtn.MouseButton1Click:Connect(function() setFollowDist(followDist + FOLLOW_DIST_STEP) end)
 ui.minusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight - FOLLOW_HEIGHT_STEP) end)
 ui.plusFollowHeightBtn.MouseButton1Click:Connect(function() setFollowHeight(followHeight + FOLLOW_HEIGHT_STEP) end)
+ui.raidDodgeBtn.MouseButton1Click:Connect(function() raidDodge.setState(not raidDodge.enabled) end)
+ui.minusRaidHeightBtn.MouseButton1Click:Connect(function() raidDodge.setHeight(raidDodge.height - raidDodge.heightStep) end)
+ui.plusRaidHeightBtn.MouseButton1Click:Connect(function() raidDodge.setHeight(raidDodge.height + raidDodge.heightStep) end)
 for presetVal, btn in pairs(ui.presetBtns) do
 	btn.MouseButton1Click:Connect(function() setFlySpeed(presetVal) end)
 end
@@ -2264,9 +3445,29 @@ ui.skipLimitInput.FocusLost:Connect(function()
 	end
 end)
 ui.autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
+ui.raidReplayBtn.MouseButton1Click:Connect(function() raidDodge.setAutoReplayState(not raidDodge.autoReplay) end)
 ui.antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
 ui.saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
 ui.resetConfigBtn.MouseButton1Click:Connect(resetConfig)
+ui.bagBtn.MouseButton1Click:Connect(function()
+	ui.bagFrame.Visible = not ui.bagFrame.Visible
+	if ui.bagFrame.Visible then
+		ui.refreshAttachmentBag()
+	end
+end)
+
+pcall(function()
+	local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+	local wr = gr and gr:FindFirstChild("Weapons")
+	local upd = wr and wr:FindFirstChild("InventoryUpdated")
+	if upd and upd:IsA("RemoteEvent") then
+		table.insert(connections, upd.OnClientEvent:Connect(function()
+			if ui.bagFrame and ui.bagFrame.Visible and ui.refreshAttachmentBag then
+				ui.refreshAttachmentBag()
+			end
+		end))
+	end
+end)
 
 -- ระบบลากหน้าต่างและปุ่มลอย
 local function enableDrag(handle, target, onClickOnly)
@@ -2313,6 +3514,7 @@ end
 
 ui.closeBtn.MouseButton1Click:Connect(toggleMenu)
 enableDrag(ui.topBar, ui.mainFrame)
+enableDrag(ui.bagTopBar, ui.bagFrame)
 enableDrag(ui.floatBtn, ui.floatBtn, toggleMenu)
 
 -- คีย์ลัด F (บิน) และ G (ยิงอัตโนมัติ)
@@ -2377,13 +3579,18 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		tryAutoSkipWave(now)
 	end
 
-	if isAutoReplay and (now - lastReplayCheck >= 1.0) then
+	if (isAutoReplay or raidDodge.autoReplay) and (now - lastReplayCheck >= 0.8) then
 		lastReplayCheck = now
 		tryAutoReplay(now)
+		raidDodge.tryAutoReplay(now)
 	end
 
 	if isAntiAfk and (now - lastAntiAfkPulse >= 60) then
 		pulseAntiAfk()
+	end
+
+	if raidDodge.enabled and raidDodge.isInRaid() and not isFlying and hum and hum.Health > 0 then
+		setFlyState(true)
 	end
 
 	-- รีโหลดกระสุนทันที + Boost RateOfFire + ซิงก์สถานะหลังรีโหลดให้ยิงได้ทันที
@@ -2466,6 +3673,16 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		local gongReady = (workspace:GetAttribute("RundeGongStumm") == false) and " | กดฆ้องได้" or ""
 		local skipPausedTag = (autoSkipMode ~= "Off" and skipLimitCfg.enabled and alive > skipLimitCfg.maxMonsters) and " | ⛔ เกินลิมิต" or ""
 		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s%s", tostring(wNum), tostring(wState), alive, gongReady, skipPausedTag)
+
+		if raidDodge.enabled then
+			if raidDodge.isInRaid() then
+				ui.raidDodgeStatus.Text = raidDodge.activeLabel
+				ui.raidDodgeStatus.TextColor3 = raidDodge.inDanger and Color3.fromRGB(255, 195, 95) or Color3.fromRGB(115, 245, 165)
+			else
+				ui.raidDodgeStatus.Text = "⏳ Raid: เปิดรออยู่ (จะเริ่มบินหลบอัตโนมัติใน Raid)"
+				ui.raidDodgeStatus.TextColor3 = Color3.fromRGB(160, 210, 245)
+			end
+		end
 	end
 
 	local canWallbangTarget = false
@@ -2705,7 +3922,21 @@ table.insert(connections, RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	if moveVec.Magnitude == 0 and isFlyFollow and currentTargetModel and currentAimPart and currentAimPart.Parent then
+	if moveVec.Magnitude == 0 and raidDodge.enabled and raidDodge.isInRaid() then
+		local desiredPos, speedOverride, stopDist = raidDodge.computeDesiredPosition(hrp.Position)
+		if desiredPos then
+			local toTarget = desiredPos - hrp.Position
+			if toTarget.Magnitude > (stopDist or 1.5) then
+				local activeSpd = speedOverride or flySpeed
+				local moveSpeed = math.min(activeSpd, toTarget.Magnitude * 10)
+				bodyVelocity.Velocity = toTarget.Unit * moveSpeed
+			else
+				bodyVelocity.Velocity = Vector3.zero
+			end
+		else
+			bodyVelocity.Velocity = Vector3.zero
+		end
+	elseif moveVec.Magnitude == 0 and isFlyFollow and currentTargetModel and currentAimPart and currentAimPart.Parent then
 		local desiredPos = computeFollowPosition(currentTargetModel, currentAimPart, hrp.Position)
 		local toTarget = desiredPos - hrp.Position
 		if toTarget.Magnitude > 2.5 then
@@ -2763,6 +3994,9 @@ _G.__FlyScriptCleanup = function()
 	isWallbang = false
 	isHitboxExpand = false
 	isFlyFollow = false
+	raidDodge.enabled = false
+	raidDodge.autoReplay = false
+	raidDodge.clearAll()
 	autoSkipMode = "Off"
 	isChainAll = false
 	isRapidFire = false
