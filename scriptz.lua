@@ -143,7 +143,7 @@ local isWallbang = false
 local isFlyFollow = false
 local isHitboxExpand = false
 local autoSkipMode = "Off" -- "Off" | "Clear" | "Stack7"
-local skipLimitCfg = { enabled = true, maxMonsters = 100, min = 1, max = 9999, step = 10, stackCount = 7 }
+local skipLimitCfg = { enabled = true, maxMonsters = 100, min = 1, max = 9999, step = 10, stackCount = 7, targetReplay = { enabled = false, targetWave = 30, min = 1, max = 9999, step = 5, lettingDie = false, sawRoundEnd = false, lastTriggeredWave = 0, lastGongSkipAt = 0, lastCheckAt = 0 } }
 local isChainAll = false
 local isRapidFire = false
 local isInstantReload = false
@@ -769,6 +769,12 @@ end
 
 local function tryAutoSkipWave(now)
 	if autoSkipMode == "Off" then return end
+	local tr = skipLimitCfg.targetReplay
+	if tr.enabled then
+		if tr.lettingDie then return end
+		local curWave = tonumber(workspace:GetAttribute("RundeWelle")) or 0
+		if curWave >= tr.targetWave then return end
+	end
 
 	local cooldown = (autoSkipMode == "Stack7") and 0.35 or 1.5
 	if now - lastSkipAt < cooldown then return end
@@ -841,7 +847,8 @@ local function isReplayScreenOpen()
 end
 
 local function tryAutoReplay(now)
-	if not isAutoReplay then return end
+	local tr = skipLimitCfg.targetReplay
+	if not isAutoReplay and not (tr.enabled and tr.lettingDie) then return end
 	if now - lastReplayAt < 2.0 then return end
 
 	local zustand = workspace:GetAttribute("RundeZustand")
@@ -1544,30 +1551,36 @@ do
 	ui.upHeightBtn = makeBtn(flyPage, "⬆️ เพิ่มระดับ (+10)", 141, 244, 125, 25, Color3.fromRGB(40, 95, 130), 10)
 
 	-- หน้า 3: ⚙️ ระบบอัตโนมัติ & Save Config
-	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 142, 28, Color3.fromRGB(48, 52, 65), 10)
-	ui.minusStackBtn = makeBtn(systemPage, "-1", 156, 2, 34, 28, Color3.fromRGB(35, 40, 54), 10)
-	ui.stackCountLabel = makeLabel(systemPage, "7 เวฟ", 193, 2, 36, 28, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 195, 110), 10)
-	ui.plusStackBtn = makeBtn(systemPage, "+1", 232, 2, 34, 28, Color3.fromRGB(35, 40, 54), 10)
+	ui.autoSkipBtn = makeBtn(systemPage, "⏭️ ข้ามเวฟ: ปิด", 10, 2, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusStackBtn = makeBtn(systemPage, "-1", 156, 2, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.stackCountLabel = makeLabel(systemPage, "7 เวฟ", 193, 2, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 195, 110), 10)
+	ui.plusStackBtn = makeBtn(systemPage, "+1", 232, 2, 34, 26, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.skipLimitBtn = makeBtn(systemPage, "⛔ เกินมอนไม่ข้าม: เปิด", 10, 34, 142, 26, Color3.fromRGB(190, 95, 45), 10)
-	ui.minusSkipLimitBtn = makeBtn(systemPage, "-10", 156, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
-	ui.skipLimitInput = makeInput(systemPage, "100", 193, 34, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
-	ui.plusSkipLimitBtn = makeBtn(systemPage, "+10", 232, 34, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.skipLimitBtn = makeBtn(systemPage, "⛔ เกินมอนไม่ข้าม: เปิด", 10, 31, 142, 26, Color3.fromRGB(190, 95, 45), 10)
+	ui.minusSkipLimitBtn = makeBtn(systemPage, "-10", 156, 31, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.skipLimitInput = makeInput(systemPage, "100", 193, 31, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+	ui.plusSkipLimitBtn = makeBtn(systemPage, "+10", 232, 31, 34, 26, Color3.fromRGB(35, 40, 54), 10)
 
-	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำ เวฟ: ปิด", 10, 65, 125, 28, Color3.fromRGB(48, 52, 65), 10)
-	ui.raidReplayBtn = makeBtn(systemPage, "👑 เล่นซ้ำ Raid: ปิด", 141, 65, 125, 28, Color3.fromRGB(48, 52, 65), 10)
-	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 98, 256, 28, Color3.fromRGB(45, 165, 120), 11)
+	ui.autoReplayBtn = makeBtn(systemPage, "🔁 เล่นซ้ำ เวฟ: ปิด", 10, 60, 125, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.raidReplayBtn = makeBtn(systemPage, "👑 เล่นซ้ำ Raid: ปิด", 141, 60, 125, 26, Color3.fromRGB(48, 52, 65), 10)
 
-	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 131, 170, 26, Color3.fromRGB(42, 74, 115), 10)
-	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 131, 80, 26, Color3.fromRGB(70, 48, 52), 10)
-	ui.bagBtn = makeBtn(systemPage, "🎒 กระเป๋าของแต่งปืน (ทุกที่)", 10, 162, 256, 26, Color3.fromRGB(36, 118, 140), 11)
-	ui.coreMergeToggleBtn = makeBtn(systemPage, "🔮 รวม Core: ปิด", 10, 193, 125, 26, Color3.fromRGB(48, 52, 65), 10)
-	ui.coreMergePanelBtn = makeBtn(systemPage, "⚙️ เลือก Tier Core", 141, 193, 125, 26, Color3.fromRGB(88, 62, 145), 10)
+	ui.targetReplayBtn = makeBtn(systemPage, "🎯 จบเวฟเล่นซ้ำ: ปิด", 10, 89, 142, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.minusTargetWaveBtn = makeBtn(systemPage, "-5", 156, 89, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+	ui.targetWaveInput = makeInput(systemPage, "30", 193, 89, 36, 26, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 200, 110), 10)
+	ui.plusTargetWaveBtn = makeBtn(systemPage, "+5", 232, 89, 34, 26, Color3.fromRGB(35, 40, 54), 10)
+
+	ui.antiAfkBtn = makeBtn(systemPage, "🛡️ Anti-AFK (กันหลุด): เปิด", 10, 118, 256, 26, Color3.fromRGB(45, 165, 120), 11)
+
+	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 147, 170, 25, Color3.fromRGB(42, 74, 115), 10)
+	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 147, 80, 25, Color3.fromRGB(70, 48, 52), 10)
+	ui.bagBtn = makeBtn(systemPage, "🎒 กระเป๋าของแต่งปืน (ทุกที่)", 10, 175, 256, 25, Color3.fromRGB(36, 118, 140), 11)
+	ui.coreMergeToggleBtn = makeBtn(systemPage, "🔮 รวม Core: ปิด", 10, 203, 125, 25, Color3.fromRGB(48, 52, 65), 10)
+	ui.coreMergePanelBtn = makeBtn(systemPage, "⚙️ เลือก Tier Core", 141, 203, 125, 25, Color3.fromRGB(88, 62, 145), 10)
 
 	local sysInfoBox = Instance.new("TextLabel")
-	sysInfoBox.Text = "📌 [F]=บิน | [G]=ยิงออโต้ | 🕊️=ซ่อน/แสดง\n• Auto Merge Core เลือก Tier ได้ใน '⚙️ เลือก Tier Core'"
-	sysInfoBox.Position = UDim2.new(0, 10, 0, 224)
-	sysInfoBox.Size = UDim2.new(0, 256, 0, 58)
+	sysInfoBox.Text = "📌 [F]=บิน | [G]=ยิงออโต้ | 🕊️=ซ่อน/แสดง\n• 🎯 จบเวฟเล่นซ้ำ: เคลียร์เวฟเป้าแล้วหยุดยิงปล่อยฐานแตก->Replay"
+	sysInfoBox.Position = UDim2.new(0, 10, 0, 231)
+	sysInfoBox.Size = UDim2.new(0, 256, 0, 54)
 	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 	sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
 	sysInfoBox.Font = Enum.Font.Gotham
@@ -2028,6 +2041,8 @@ local function saveConfig(showFeedback)
 		raidDodgeHeight = raidDodge.height,
 		isChainAll = isChainAll,
 		isAutoReplay = isAutoReplay,
+		isTargetWaveReplay = skipLimitCfg.targetReplay.enabled,
+		targetReplayWave = skipLimitCfg.targetReplay.targetWave,
 		isRaidReplay = raidDodge.autoReplay,
 		isAutoMergeCore = raidDodge.coreMerge.enabled,
 		mergeMaxTier = raidDodge.coreMerge.maxTier,
@@ -3540,6 +3555,104 @@ local function setAutoReplayState(enabled)
 	saveConfig()
 end
 
+do
+	local tr = skipLimitCfg.targetReplay
+	function tr.setState(enabled)
+		tr.enabled = enabled
+		if not enabled then
+			tr.lettingDie = false
+			tr.sawRoundEnd = false
+			tr.lastTriggeredWave = 0
+		end
+		if tr.enabled then
+			ui.targetReplayBtn.BackgroundColor3 = Color3.fromRGB(190, 75, 95)
+			ui.targetReplayBtn.Text = "🎯 จบเวฟเล่นซ้ำ: เปิด"
+		else
+			ui.targetReplayBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 65)
+			ui.targetReplayBtn.Text = "🎯 จบเวฟเล่นซ้ำ: ปิด"
+		end
+		saveConfig()
+	end
+
+	function tr.setWave(val)
+		tr.targetWave = math.clamp(math.floor(val), tr.min, tr.max)
+		if ui.targetWaveInput then
+			ui.targetWaveInput.Text = tostring(tr.targetWave)
+		end
+		saveConfig()
+	end
+
+	function tr.step(now)
+		if not tr.enabled then
+			if tr.lettingDie then
+				tr.lettingDie = false
+				tr.sawRoundEnd = false
+				tr.lastTriggeredWave = 0
+			end
+			return
+		end
+
+		local zustand = workspace:GetAttribute("RundeZustand")
+		if zustand == nil then
+			tr.lettingDie = false
+			tr.sawRoundEnd = false
+			tr.lastTriggeredWave = 0
+			return
+		end
+
+		local wNow = tonumber(workspace:GetAttribute("RundeWelle")) or 0
+		if tr.lettingDie then
+			if zustand == "Verloren" or zustand == "Gewonnen" or isReplayScreenOpen() then
+				tr.sawRoundEnd = true
+				return
+			end
+			if (tr.sawRoundEnd and zustand ~= "Verloren" and zustand ~= "Gewonnen")
+				or (wNow > 0 and wNow < tr.targetWave and wNow < tr.lastTriggeredWave) then
+				tr.lettingDie = false
+				tr.sawRoundEnd = false
+				tr.lastTriggeredWave = 0
+				return
+			end
+			stopAutoBlaster()
+			if zustand == "Pause" and workspace:GetAttribute("RundeGongStumm") == false and (now - tr.lastGongSkipAt >= 1.2) then
+				local gong = getNearestGong()
+				local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+				local runde = gr and gr:FindFirstChild("Runde")
+				local gongRemote = runde and runde:FindFirstChild("GongTreffer")
+				if gong and gongRemote then
+					tr.lastGongSkipAt = now
+					lastSkipAt = now
+					pcall(function() gongRemote:FireServer(gong, "Taste") end)
+				end
+			end
+			return
+		end
+
+		if zustand == "Verloren" or zustand == "Gewonnen" or isReplayScreenOpen() then
+			return
+		end
+		if wNow < tr.targetWave then
+			return
+		end
+
+		local wFrom = tonumber(workspace:GetAttribute("RundeWelleVon"))
+		local gesamt = tonumber(workspace:GetAttribute("RundeGegnerGesamt")) or 0
+		local besiegt = tonumber(workspace:GetAttribute("RundeGegnerBesiegt")) or 0
+		local bossOffen = tonumber(workspace:GetAttribute("RundeBossOffen")) or 0
+		local waveCleared = (zustand == "Pause")
+			or (wFrom ~= nil and wFrom > tr.targetWave)
+			or (wNow > tr.targetWave and wFrom == nil)
+			or (wNow == tr.targetWave and countAliveMonsters() == 0 and bossOffen <= 0 and gesamt > 0 and besiegt >= gesamt)
+
+		if waveCleared then
+			tr.lettingDie = true
+			tr.sawRoundEnd = false
+			tr.lastTriggeredWave = wNow
+			stopAutoBlaster()
+		end
+	end
+end
+
 local antiAfkConn = nil
 local disabledIdleConns = {}
 local lastAntiAfkPulse = 0
@@ -3669,6 +3782,8 @@ local function applyConfigTable(cfg)
 		if type(cfg.isNoRecoil) == "boolean" then setNoRecoilState(cfg.isNoRecoil) end
 		if type(cfg.isMultishot) == "boolean" then setMultishotState(cfg.isMultishot) end
 		if type(cfg.isAutoReplay) == "boolean" then setAutoReplayState(cfg.isAutoReplay) end
+		if type(cfg.targetReplayWave) == "number" then skipLimitCfg.targetReplay.setWave(cfg.targetReplayWave) end
+		if type(cfg.isTargetWaveReplay) == "boolean" then skipLimitCfg.targetReplay.setState(cfg.isTargetWaveReplay) end
 		if type(cfg.isRaidReplay) == "boolean" then raidDodge.setAutoReplayState(cfg.isRaidReplay) end
 		if type(cfg.mergeMaxTier) == "number" then raidDodge.coreMerge.maxTier = math.clamp(math.floor(cfg.mergeMaxTier), 2, 8) end
 		if type(cfg.mergeCoreTiers) == "table" then
@@ -3741,6 +3856,8 @@ local function resetConfig()
 		raidDodgeHeight = 24,
 		isChainAll = false,
 		isAutoReplay = false,
+		isTargetWaveReplay = false,
+		targetReplayWave = 30,
 		isRaidReplay = false,
 		isAutoMergeCore = false,
 		mergeMaxTier = 8,
@@ -3816,6 +3933,17 @@ ui.skipLimitInput.FocusLost:Connect(function()
 end)
 ui.autoReplayBtn.MouseButton1Click:Connect(function() setAutoReplayState(not isAutoReplay) end)
 ui.raidReplayBtn.MouseButton1Click:Connect(function() raidDodge.setAutoReplayState(not raidDodge.autoReplay) end)
+ui.targetReplayBtn.MouseButton1Click:Connect(function() skipLimitCfg.targetReplay.setState(not skipLimitCfg.targetReplay.enabled) end)
+ui.minusTargetWaveBtn.MouseButton1Click:Connect(function() skipLimitCfg.targetReplay.setWave(skipLimitCfg.targetReplay.targetWave - skipLimitCfg.targetReplay.step) end)
+ui.plusTargetWaveBtn.MouseButton1Click:Connect(function() skipLimitCfg.targetReplay.setWave(skipLimitCfg.targetReplay.targetWave + skipLimitCfg.targetReplay.step) end)
+ui.targetWaveInput.FocusLost:Connect(function()
+	local n = tonumber(ui.targetWaveInput.Text)
+	if n then
+		skipLimitCfg.targetReplay.setWave(n)
+	else
+		ui.targetWaveInput.Text = tostring(skipLimitCfg.targetReplay.targetWave)
+	end
+end)
 ui.antiAfkBtn.MouseButton1Click:Connect(function() setAntiAfkState(not isAntiAfk) end)
 ui.saveConfigBtn.MouseButton1Click:Connect(function() saveConfig(true) end)
 ui.resetConfigBtn.MouseButton1Click:Connect(resetConfig)
@@ -3945,12 +4073,18 @@ pcall(function()
 	local ende = runde and runde:FindFirstChild("Ende")
 	if ende and ende:IsA("RemoteEvent") then
 		table.insert(connections, ende.OnClientEvent:Connect(function(ev)
-			if ev == "Start" and isAutoReplay then
-				task.delay(0.85, function()
-					if isAutoReplay then
-						fireReplayVote(os.clock())
-					end
-				end)
+			if ev == "Start" then
+				local tr = skipLimitCfg.targetReplay
+				if tr.lettingDie then
+					tr.sawRoundEnd = true
+				end
+				if isAutoReplay or (tr.enabled and tr.lettingDie) then
+					task.delay(0.85, function()
+						if isAutoReplay or (tr.enabled and tr.lettingDie) then
+							fireReplayVote(os.clock())
+						end
+					end)
+				end
 			end
 		end))
 	end
@@ -3974,12 +4108,17 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		syncMonsterHitboxes()
 	end
 
+	if skipLimitCfg.targetReplay.enabled and (now - skipLimitCfg.targetReplay.lastCheckAt >= 0.15) then
+		skipLimitCfg.targetReplay.lastCheckAt = now
+		skipLimitCfg.targetReplay.step(now)
+	end
+
 	if autoSkipMode ~= "Off" and (now - lastSkipCheck >= 0.2) then
 		lastSkipCheck = now
 		tryAutoSkipWave(now)
 	end
 
-	if (isAutoReplay or raidDodge.autoReplay) and (now - lastReplayCheck >= 0.8) then
+	if (isAutoReplay or (skipLimitCfg.targetReplay.enabled and skipLimitCfg.targetReplay.lettingDie) or raidDodge.autoReplay) and (now - lastReplayCheck >= 0.8) then
 		lastReplayCheck = now
 		tryAutoReplay(now)
 		raidDodge.tryAutoReplay(now)
@@ -4077,7 +4216,11 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 		local alive = countAliveMonsters()
 		local gongReady = (workspace:GetAttribute("RundeGongStumm") == false) and " | กดฆ้องได้" or ""
 		local skipPausedTag = (autoSkipMode ~= "Off" and skipLimitCfg.enabled and alive > skipLimitCfg.maxMonsters) and " | ⛔ เกินลิมิต" or ""
-		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s%s", tostring(wNum), tostring(wState), alive, gongReady, skipPausedTag)
+		local targetTag = ""
+		if skipLimitCfg.targetReplay.enabled then
+			targetTag = skipLimitCfg.targetReplay.lettingDie and " | 💀 รอแตก->ซ้ำ" or (" | 🎯 เป้า W" .. tostring(skipLimitCfg.targetReplay.targetWave))
+		end
+		ui.waveInfoLabel.Text = string.format("🌊 เวฟ %s (%s) | มอนในฉาก: %d%s%s%s", tostring(wNum), tostring(wState), alive, gongReady, skipPausedTag, targetTag)
 
 		if raidDodge.enabled then
 			if raidDodge.isInRaid() then
@@ -4092,7 +4235,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 
 	local canWallbangTarget = false
 	hasAnyShootable = false
-	if isAimLock or isFlyFollow or (isAutoShoot and isChainAll) then
+	if not skipLimitCfg.targetReplay.lettingDie and (isAimLock or isFlyFollow or (isAutoShoot and isChainAll)) then
 		local originPos = (cam and cam.CFrame.Position) or (hrp and hrp.Position)
 		if originPos then
 			local picked = pickBestTarget(originPos)
@@ -4130,10 +4273,17 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 				end
 			end
 		end
+	elseif skipLimitCfg.targetReplay.lettingDie then
+		currentTargetModel = nil
+		currentAimPart = nil
+		currentTargetHasLoS = false
+		if shouldUpdateUi then
+			ui.targetDisplay.Text = "🎯 เป้าหมาย: หยุดยิงรอฐานแตกเพื่อเล่นซ้ำ"
+		end
 	end
 
 	-- ระบบยิงอัตโนมัติ
-	if isAutoShoot then
+	if isAutoShoot and not skipLimitCfg.targetReplay.lettingDie then
 		local ab = getActiveBlaster()
 		local canFireNow = hum and hum.Health > 0 and ab and ab.equipped
 
@@ -4178,7 +4328,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 	end
 
 	-- โหมดยิงรัวสูงสุด (Max Rapid Fire)
-	if isRapidFire and (now - lastRapidAt >= 0.015) and realShootRemote then
+	if isRapidFire and not skipLimitCfg.targetReplay.lettingDie and (now - lastRapidAt >= 0.015) and realShootRemote then
 		local ab = getActiveBlaster()
 		if hum and hum.Health > 0 and ab and ab.equipped and ab.blaster and (ab.activated or isAutoShoot) then
 			local wantFire = ab.activated
@@ -4412,6 +4562,9 @@ _G.__FlyScriptCleanup = function()
 	isNoRecoil = false
 	isMultishot = false
 	isAutoReplay = false
+	skipLimitCfg.targetReplay.enabled = false
+	skipLimitCfg.targetReplay.lettingDie = false
+	skipLimitCfg.targetReplay.sawRoundEnd = false
 	setAntiAfkState(false)
 	syncBlasterHooks()
 	clearAllHitboxes()
@@ -4444,6 +4597,8 @@ setMultishotState(isMultishot)
 setSkipLimitState(skipLimitCfg.enabled)
 setSkipMonsterLimit(skipLimitCfg.maxMonsters)
 setSkipStackCount(skipLimitCfg.stackCount)
+skipLimitCfg.targetReplay.setWave(skipLimitCfg.targetReplay.targetWave)
+skipLimitCfg.targetReplay.setState(skipLimitCfg.targetReplay.enabled)
 suppressSave = false
 local loadedCfg = loadConfig()
 print("[FlyCombatGui] Tabbed UI + SkipLimit + Multishot + AntiAFK Loaded! SaveConfig=" .. tostring(loadedCfg))
