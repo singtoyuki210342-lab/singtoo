@@ -162,6 +162,16 @@ local raidDodge = {
 	lastReplayAt = 0,
 	votedThisRound = false,
 	height = 24,
+	coreMerge = {
+		enabled = false,
+		maxTier = 8,
+		selectedTiers = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true, ["5"] = true, ["6"] = true, ["7"] = true },
+		busy = false,
+		cancelRequested = false,
+		lastAutoCheck = 0,
+		lastStand = nil,
+		statusText = "พร้อมใช้งาน (เลือก Tier แล้วกด ออโต้ หรือ รวมทันที)",
+	},
 	minHeight = 5,
 	maxHeight = 80,
 	heightStep = 5,
@@ -1551,11 +1561,13 @@ do
 	ui.saveConfigBtn = makeBtn(systemPage, "💾 บันทึก Config (Auto)", 10, 131, 170, 26, Color3.fromRGB(42, 74, 115), 10)
 	ui.resetConfigBtn = makeBtn(systemPage, "♻️ รีเซ็ต", 186, 131, 80, 26, Color3.fromRGB(70, 48, 52), 10)
 	ui.bagBtn = makeBtn(systemPage, "🎒 กระเป๋าของแต่งปืน (ทุกที่)", 10, 162, 256, 26, Color3.fromRGB(36, 118, 140), 11)
+	ui.coreMergeToggleBtn = makeBtn(systemPage, "🔮 รวม Core: ปิด", 10, 193, 125, 26, Color3.fromRGB(48, 52, 65), 10)
+	ui.coreMergePanelBtn = makeBtn(systemPage, "⚙️ เลือก Tier Core", 141, 193, 125, 26, Color3.fromRGB(88, 62, 145), 10)
 
 	local sysInfoBox = Instance.new("TextLabel")
-	sysInfoBox.Text = "📌 คีย์ลัด: [F]=บิน | [G]=ยิงออโต้ | 🕊️=ซ่อน/แสดง\n• เกินมอนไม่ข้าม: พิมพ์เลขหรือ -10/+10 | ซ้อน: -1/+1\n• Anti-AFK กันหลุด Idle + บันทึก JSON อัตโนมัติ"
-	sysInfoBox.Position = UDim2.new(0, 10, 0, 193)
-	sysInfoBox.Size = UDim2.new(0, 256, 0, 88)
+	sysInfoBox.Text = "📌 [F]=บิน | [G]=ยิงออโต้ | 🕊️=ซ่อน/แสดง\n• Auto Merge Core เลือก Tier ได้ใน '⚙️ เลือก Tier Core'"
+	sysInfoBox.Position = UDim2.new(0, 10, 0, 224)
+	sysInfoBox.Size = UDim2.new(0, 256, 0, 58)
 	sysInfoBox.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
 	sysInfoBox.TextColor3 = Color3.fromRGB(180, 195, 215)
 	sysInfoBox.Font = Enum.Font.Gotham
@@ -1901,6 +1913,87 @@ do
 	bagFilterMounted.MouseButton1Click:Connect(function()
 		bagFilter = "Mounted"; updateFilterBtns(); ui.refreshAttachmentBag()
 	end)
+
+	-- ==========================================
+	-- หน้าต่าง Auto Merge Core (เลือก Tier ได้)
+	-- ==========================================
+	local coreFrame = Instance.new("Frame")
+	coreFrame.Name = "CoreMergeFrame"
+	coreFrame.Size = UDim2.new(0, 316, 0, 338)
+	coreFrame.Position = UDim2.new(0, 348, 0.22, 0)
+	coreFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+	coreFrame.BorderSizePixel = 0
+	coreFrame.Active = true
+	coreFrame.Visible = false
+	coreFrame.ClipsDescendants = true
+	coreFrame.Parent = screenGui
+	ui.coreFrame = coreFrame
+
+	local cfCorner = Instance.new("UICorner")
+	cfCorner.CornerRadius = UDim.new(0, 8)
+	cfCorner.Parent = coreFrame
+
+	local cfStroke = Instance.new("UIStroke")
+	cfStroke.Color = Color3.fromRGB(130, 92, 210)
+	cfStroke.Thickness = 1.5
+	cfStroke.Parent = coreFrame
+
+	local coreTopBar = Instance.new("Frame")
+	coreTopBar.Size = UDim2.new(1, 0, 0, 30)
+	coreTopBar.BackgroundColor3 = Color3.fromRGB(15, 17, 24)
+	coreTopBar.BorderSizePixel = 0
+	coreTopBar.Parent = coreFrame
+	ui.coreTopBar = coreTopBar
+
+	local coreTitle = Instance.new("TextLabel")
+	coreTitle.Text = "🔮 Auto Merge Core (เลือก Tier)"
+	coreTitle.Size = UDim2.new(1, -64, 1, 0)
+	coreTitle.Position = UDim2.new(0, 10, 0, 0)
+	coreTitle.BackgroundTransparency = 1
+	coreTitle.TextColor3 = Color3.fromRGB(240, 245, 255)
+	coreTitle.TextSize = 12
+	coreTitle.Font = Enum.Font.GothamBold
+	coreTitle.TextXAlignment = Enum.TextXAlignment.Left
+	coreTitle.Parent = coreTopBar
+
+	ui.coreRefreshBtn = makeBtn(coreTopBar, "🔄", 258, 4, 24, 22, Color3.fromRGB(40, 75, 110), 11)
+	ui.coreCloseBtn = makeBtn(coreTopBar, "X", 288, 4, 22, 22, Color3.fromRGB(55, 42, 48), 11)
+
+	ui.coreSummaryLabel = makeLabel(coreFrame, "💎 Marks: - | 🔮 Core: -", 10, 35, 296, 22, Color3.fromRGB(26, 30, 42), Color3.fromRGB(255, 220, 130), 10)
+
+	makeLabel(coreFrame, "รวมถึง:", 10, 62, 54, 24, Color3.fromRGB(26, 30, 40), Color3.fromRGB(185, 200, 225), 10)
+	ui.coreTargetMinusBtn = makeBtn(coreFrame, "-", 68, 62, 26, 24, Color3.fromRGB(35, 40, 54), 12)
+	ui.coreTargetLabel = makeLabel(coreFrame, "T8", 98, 62, 34, 24, Color3.fromRGB(30, 34, 48), Color3.fromRGB(175, 145, 255), 11)
+	ui.coreTargetPlusBtn = makeBtn(coreFrame, "+", 136, 62, 26, 24, Color3.fromRGB(35, 40, 54), 12)
+	ui.coreSelectMaxBtn = makeBtn(coreFrame, "เลือกตามนี้", 168, 62, 76, 24, Color3.fromRGB(64, 52, 110), 9)
+	ui.coreClearBtn = makeBtn(coreFrame, "ล้าง", 248, 62, 58, 24, Color3.fromRGB(65, 42, 50), 10)
+
+	ui.coreTierBtns = {}
+	for t = 1, 7 do
+		local col = (t - 1) % 4
+		local row = math.floor((t - 1) / 4)
+		local bx = 10 + col * 75
+		local by = 92 + row * 60
+		local tb = makeBtn(coreFrame, string.format("✓ T%d→T%d\nมี: -\n%d💎", t, t + 1, 4 + 2 * t), bx, by, 71, 56, Color3.fromRGB(72, 55, 128), 9)
+		tb.TextYAlignment = Enum.TextYAlignment.Center
+		ui.coreTierBtns[t] = tb
+	end
+	ui.coreTier8Badge = makeLabel(coreFrame, "👑 T8 (ตัน)\nมี: -", 10 + 3 * 75, 92 + 60, 71, 56, Color3.fromRGB(28, 32, 44), Color3.fromRGB(255, 210, 110), 9)
+
+	ui.coreAutoBtn = makeBtn(coreFrame, "🔄 ออโต้รวม: ปิด", 10, 218, 145, 28, Color3.fromRGB(48, 52, 65), 10)
+	ui.coreMergeNowBtn = makeBtn(coreFrame, "⚡ รวมทันที", 161, 218, 145, 28, Color3.fromRGB(45, 145, 105), 10)
+
+	local coreStatusBox = makeLabel(coreFrame, "พร้อมใช้งาน", 10, 252, 296, 76, Color3.fromRGB(18, 20, 28), Color3.fromRGB(185, 225, 205), 9)
+	coreStatusBox.TextWrapped = true
+	coreStatusBox.TextTruncate = Enum.TextTruncate.None
+	coreStatusBox.TextXAlignment = Enum.TextXAlignment.Left
+	coreStatusBox.TextYAlignment = Enum.TextYAlignment.Top
+	local csPad = Instance.new("UIPadding")
+	csPad.PaddingLeft = UDim.new(0, 8)
+	csPad.PaddingRight = UDim.new(0, 8)
+	csPad.PaddingTop = UDim.new(0, 6)
+	csPad.Parent = coreStatusBox
+	ui.coreStatusBox = coreStatusBox
 end
 
 -- ==========================================
@@ -1936,6 +2029,9 @@ local function saveConfig(showFeedback)
 		isChainAll = isChainAll,
 		isAutoReplay = isAutoReplay,
 		isRaidReplay = raidDodge.autoReplay,
+		isAutoMergeCore = raidDodge.coreMerge.enabled,
+		mergeMaxTier = raidDodge.coreMerge.maxTier,
+		mergeCoreTiers = raidDodge.coreMerge.selectedTiers,
 		isAntiAfk = isAntiAfk,
 		targetPriority = targetPriority,
 		isHitboxExpand = isHitboxExpand,
@@ -1990,7 +2086,7 @@ end
 -- อัปเดต UI และระบบควบคุม
 -- ==========================================
 local function updateFloatStroke()
-	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or (autoSkipMode ~= "Off") or isFlyFollow or raidDodge.enabled or raidDodge.autoReplay or isChainAll or isRapidFire or isInstantReload or isAutoReplay then
+	if isFlying or isAutoShoot or isWallbang or isHitboxExpand or (autoSkipMode ~= "Off") or isFlyFollow or raidDodge.enabled or raidDodge.autoReplay or raidDodge.coreMerge.enabled or isChainAll or isRapidFire or isInstantReload or isAutoReplay then
 		ui.floatStroke.Color = Color3.fromRGB(45, 175, 85)
 	else
 		ui.floatStroke.Color = Color3.fromRGB(175, 55, 55)
@@ -3037,7 +3133,264 @@ do
 				raidDodge.clearAll()
 			end
 		end))
+
+		local belohnung = raidFolder and raidFolder:FindFirstChild("Belohnung")
+		if belohnung and belohnung:IsA("RemoteEvent") then
+			table.insert(connections, belohnung.OnClientEvent:Connect(function()
+				if raidDodge.coreMerge and raidDodge.coreMerge.enabled and raidDodge.coreMerge.runOnce then
+					task.delay(1.2, function()
+						if raidDodge.coreMerge.enabled then
+							raidDodge.coreMerge.runOnce(true)
+						end
+					end)
+				end
+			end))
+		end
 	end)
+end
+
+do
+	local cm = raidDodge.coreMerge
+
+	local function getRaidRemotes()
+		local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
+		local rf = gr and gr:FindFirstChild("Raid")
+		if not rf then return nil, nil end
+		return rf:FindFirstChild("Holen"), rf:FindFirstChild("Shop")
+	end
+
+	local function countByTier(stand)
+		local counts = {}
+		for t = 1, 8 do counts[t] = 0 end
+		local total = 0
+		if type(stand) == "table" and type(stand.Kerne) == "table" then
+			for _, k in ipairs(stand.Kerne) do
+				local t = tonumber(k.Tier) or 1
+				counts[t] = (counts[t] or 0) + 1
+				total += 1
+			end
+		end
+		return counts, total
+	end
+
+	function cm.updateUi()
+		local stand = cm.lastStand
+		local counts, total = countByTier(stand)
+		local marken = stand and tonumber(stand.Marken) or nil
+
+		if ui.coreSummaryLabel then
+			if stand then
+				ui.coreSummaryLabel.Text = string.format("💎 Marks: %s | 🔮 Core: %d ชิ้น", tostring(marken or 0), total)
+			else
+				ui.coreSummaryLabel.Text = "💎 Marks: - | 🔮 Core: - (กด 🔄 เพื่อโหลด)"
+			end
+		end
+		if ui.coreTargetLabel then
+			ui.coreTargetLabel.Text = "T" .. tostring(cm.maxTier)
+		end
+
+		for t = 1, 7 do
+			local btn = ui.coreTierBtns and ui.coreTierBtns[t]
+			if btn then
+				local on = (cm.selectedTiers[tostring(t)] == true)
+				local cnt = counts[t] or 0
+				local merges = math.floor(cnt / 3)
+				local cntStr = stand and string.format("%d (%dคู่3)", cnt, merges) or "-"
+				btn.Text = string.format("%s T%d→T%d\n%s\n%d💎", on and "✓" or "✕", t, t + 1, cntStr, 4 + 2 * t)
+				btn.BackgroundColor3 = on and Color3.fromRGB(76, 56, 138) or Color3.fromRGB(34, 38, 50)
+				btn.TextColor3 = on and Color3.fromRGB(245, 240, 255) or Color3.fromRGB(145, 152, 170)
+			end
+		end
+		if ui.coreTier8Badge then
+			ui.coreTier8Badge.Text = stand and string.format("👑 T8 (ตัน)\nมี: %d ชิ้น", counts[8] or 0) or "👑 T8 (ตัน)\nมี: -"
+		end
+
+		if ui.coreMergeToggleBtn then
+			ui.coreMergeToggleBtn.BackgroundColor3 = cm.enabled and Color3.fromRGB(95, 58, 170) or Color3.fromRGB(48, 52, 65)
+			ui.coreMergeToggleBtn.Text = cm.enabled and "🔮 รวม Core: เปิด" or "🔮 รวม Core: ปิด"
+		end
+		if ui.coreAutoBtn then
+			ui.coreAutoBtn.BackgroundColor3 = cm.enabled and Color3.fromRGB(95, 58, 170) or Color3.fromRGB(48, 52, 65)
+			ui.coreAutoBtn.Text = cm.enabled and "🔄 ออโต้รวม: เปิด" or "🔄 ออโต้รวม: ปิด"
+		end
+		if ui.coreMergeNowBtn then
+			if cm.busy then
+				ui.coreMergeNowBtn.BackgroundColor3 = Color3.fromRGB(185, 65, 65)
+				ui.coreMergeNowBtn.Text = "⏹️ หยุดรวม"
+			else
+				ui.coreMergeNowBtn.BackgroundColor3 = Color3.fromRGB(45, 145, 105)
+				ui.coreMergeNowBtn.Text = "⚡ รวมทันที"
+			end
+		end
+		if ui.coreStatusBox then
+			ui.coreStatusBox.Text = cm.statusText
+		end
+	end
+
+	function cm.setStatus(msg, color)
+		cm.statusText = msg
+		if ui.coreStatusBox then
+			ui.coreStatusBox.Text = msg
+			if color then ui.coreStatusBox.TextColor3 = color end
+		end
+	end
+
+	function cm.refreshAsync()
+		task.spawn(function()
+			local holen = getRaidRemotes()
+			if not holen then
+				cm.setStatus("⚠️ ไม่พบรีโมต GameRemotes.Raid.Holen", Color3.fromRGB(255, 165, 110))
+				return
+			end
+			local ok, res = pcall(holen.InvokeServer, holen)
+			if ok and type(res) == "table" and res.Stand then
+				cm.lastStand = res.Stand
+				cm.updateUi()
+			else
+				cm.setStatus("⚠️ โหลดข้อมูล Core ไม่สำเร็จ", Color3.fromRGB(255, 150, 120))
+			end
+		end)
+	end
+
+	function cm.setMaxTier(val)
+		cm.maxTier = math.clamp(math.floor(val), 2, 8)
+		for t = 1, 7 do
+			cm.selectedTiers[tostring(t)] = (t < cm.maxTier)
+		end
+		cm.updateUi()
+		saveConfig()
+	end
+
+	function cm.toggleTier(t)
+		local key = tostring(t)
+		cm.selectedTiers[key] = not (cm.selectedTiers[key] == true)
+		cm.updateUi()
+		saveConfig()
+	end
+
+	function cm.clearTiers()
+		for t = 1, 7 do
+			cm.selectedTiers[tostring(t)] = false
+		end
+		cm.updateUi()
+		saveConfig()
+	end
+
+	function cm.setAutoState(enabled)
+		cm.enabled = enabled
+		cm.updateUi()
+		updateFloatStroke()
+		saveConfig()
+		if cm.enabled and not cm.busy then
+			cm.runOnce(true)
+		end
+	end
+
+	function cm.runOnce(isAuto)
+		if cm.busy then return end
+		cm.busy = true
+		cm.cancelRequested = false
+		cm.updateUi()
+
+		task.spawn(function()
+			local holen, shop = getRaidRemotes()
+			if not holen or not shop then
+				cm.setStatus("⚠️ ไม่พบรีโมต Raid.Holen / Raid.Shop", Color3.fromRGB(255, 150, 120))
+				cm.busy = false
+				cm.updateUi()
+				return
+			end
+
+			local okH, resH = pcall(holen.InvokeServer, holen)
+			if not okH or type(resH) ~= "table" or type(resH.Stand) ~= "table" then
+				if not isAuto then
+					cm.setStatus("⚠️ ดึงรายการ Core จากเซิร์ฟเวอร์ไม่ได้", Color3.fromRGB(255, 150, 120))
+				end
+				cm.busy = false
+				cm.updateUi()
+				return
+			end
+
+			local stand = resH.Stand
+			cm.lastStand = stand
+			cm.updateUi()
+
+			local mergedTotal = 0
+			local lastGot = "-"
+			local stopErr = nil
+
+			for tier = 1, 7 do
+				if cm.cancelRequested then
+					stopErr = "หยุดโดยผู้ใช้"
+					break
+				end
+				if isAuto and not cm.enabled then
+					break
+				end
+				if cm.selectedTiers[tostring(tier)] == true then
+					local cost = 4 + 2 * tier
+					while true do
+						if cm.cancelRequested or (isAuto and not cm.enabled) then
+							break
+						end
+						local marken = tonumber(stand.Marken) or 0
+						local ids = {}
+						if type(stand.Kerne) == "table" then
+							for _, k in ipairs(stand.Kerne) do
+								if tonumber(k.Tier) == tier and k.Id ~= nil then
+									table.insert(ids, k.Id)
+									if #ids == 3 then break end
+								end
+							end
+						end
+						if #ids < 3 then
+							break
+						end
+						if marken < cost then
+							stopErr = string.format("Raid Marks ไม่พอสำหรับ T%d (ต้องใช้ %d, มี %d)", tier, cost, marken)
+							break
+						end
+
+						cm.setStatus(string.format("🔮 กำลังรวม T%d→T%d (ครั้งที่ %d)...", tier, tier + 1, mergedTotal + 1), Color3.fromRGB(185, 165, 255))
+						local mOk, mRes = pcall(shop.InvokeServer, shop, { Aktion = "Mergen", Ids = ids })
+						if not mOk or type(mRes) ~= "table" then
+							stopErr = "ส่งคำสั่งรวม Core ไม่สำเร็จ"
+							break
+						end
+						if mRes.Stand then
+							stand = mRes.Stand
+							cm.lastStand = stand
+						end
+						if not mRes.Kern then
+							stopErr = tostring(mRes.Fehler or "เซิร์ฟเวอร์ปฏิเสธการรวม")
+							break
+						end
+
+						mergedTotal += 1
+						lastGot = string.format("T%d %s", tonumber(mRes.Kern.Tier) or (tier + 1), tostring(mRes.Kern.Stat or "?"))
+						cm.setStatus(string.format("✅ รวมแล้ว %d ครั้ง | ล่าสุด: %s", mergedTotal, lastGot), Color3.fromRGB(130, 245, 170))
+						cm.updateUi()
+						task.wait(0.08)
+					end
+					if stopErr then break end
+				end
+			end
+
+			if stopErr then
+				cm.setStatus(string.format("⚠️ %s (รวมไป %d ครั้ง)", stopErr, mergedTotal), Color3.fromRGB(255, 195, 105))
+			elseif mergedTotal > 0 then
+				cm.setStatus(string.format("✅ เสร็จสิ้น: รวม %d ครั้ง | ล่าสุด: %s | Marks เหลือ %s", mergedTotal, lastGot, tostring(stand.Marken or 0)), Color3.fromRGB(130, 245, 170))
+			elseif not isAuto then
+				cm.setStatus("ℹ️ ไม่มี Tier ที่เลือกที่มีครบ 3 ชิ้น", Color3.fromRGB(175, 210, 245))
+			else
+				cm.setStatus("🔄 ออโต้เปิดอยู่: รอ Core ครบ 3 ชิ้นใน Tier ที่เลือก", Color3.fromRGB(165, 215, 235))
+			end
+
+			cm.busy = false
+			cm.cancelRequested = false
+			cm.updateUi()
+		end)
+	end
 end
 
 local function setFollowDist(val)
@@ -3317,6 +3670,20 @@ local function applyConfigTable(cfg)
 		if type(cfg.isMultishot) == "boolean" then setMultishotState(cfg.isMultishot) end
 		if type(cfg.isAutoReplay) == "boolean" then setAutoReplayState(cfg.isAutoReplay) end
 		if type(cfg.isRaidReplay) == "boolean" then raidDodge.setAutoReplayState(cfg.isRaidReplay) end
+		if type(cfg.mergeMaxTier) == "number" then raidDodge.coreMerge.maxTier = math.clamp(math.floor(cfg.mergeMaxTier), 2, 8) end
+		if type(cfg.mergeCoreTiers) == "table" then
+			for t = 1, 7 do
+				local k = tostring(t)
+				if type(cfg.mergeCoreTiers[k]) == "boolean" then
+					raidDodge.coreMerge.selectedTiers[k] = cfg.mergeCoreTiers[k]
+				end
+			end
+		end
+		if type(cfg.isAutoMergeCore) == "boolean" then
+			raidDodge.coreMerge.setAutoState(cfg.isAutoMergeCore)
+		else
+			raidDodge.coreMerge.updateUi()
+		end
 		if type(cfg.isAntiAfk) == "boolean" then setAntiAfkState(cfg.isAntiAfk) end
 		if type(cfg.isAimLock) == "boolean" then setAimLockState(cfg.isAimLock) end
 		if type(cfg.isFlyFollow) == "boolean" then setFlyFollowState(cfg.isFlyFollow) end
@@ -3375,6 +3742,9 @@ local function resetConfig()
 		isChainAll = false,
 		isAutoReplay = false,
 		isRaidReplay = false,
+		isAutoMergeCore = false,
+		mergeMaxTier = 8,
+		mergeCoreTiers = { ["1"] = true, ["2"] = true, ["3"] = true, ["4"] = true, ["5"] = true, ["6"] = true, ["7"] = true },
 		isAntiAfk = true,
 		targetPriority = "BaseNearest",
 		isHitboxExpand = false,
@@ -3455,6 +3825,35 @@ ui.bagBtn.MouseButton1Click:Connect(function()
 		ui.refreshAttachmentBag()
 	end
 end)
+ui.coreMergeToggleBtn.MouseButton1Click:Connect(function()
+	raidDodge.coreMerge.setAutoState(not raidDodge.coreMerge.enabled)
+end)
+ui.coreMergePanelBtn.MouseButton1Click:Connect(function()
+	ui.coreFrame.Visible = not ui.coreFrame.Visible
+	if ui.coreFrame.Visible then
+		raidDodge.coreMerge.updateUi()
+		raidDodge.coreMerge.refreshAsync()
+	end
+end)
+ui.coreRefreshBtn.MouseButton1Click:Connect(function() raidDodge.coreMerge.refreshAsync() end)
+ui.coreCloseBtn.MouseButton1Click:Connect(function() ui.coreFrame.Visible = false end)
+ui.coreTargetMinusBtn.MouseButton1Click:Connect(function() raidDodge.coreMerge.setMaxTier(raidDodge.coreMerge.maxTier - 1) end)
+ui.coreTargetPlusBtn.MouseButton1Click:Connect(function() raidDodge.coreMerge.setMaxTier(raidDodge.coreMerge.maxTier + 1) end)
+ui.coreSelectMaxBtn.MouseButton1Click:Connect(function() raidDodge.coreMerge.setMaxTier(raidDodge.coreMerge.maxTier) end)
+ui.coreClearBtn.MouseButton1Click:Connect(function() raidDodge.coreMerge.clearTiers() end)
+for t = 1, 7 do
+	ui.coreTierBtns[t].MouseButton1Click:Connect(function() raidDodge.coreMerge.toggleTier(t) end)
+end
+ui.coreAutoBtn.MouseButton1Click:Connect(function()
+	raidDodge.coreMerge.setAutoState(not raidDodge.coreMerge.enabled)
+end)
+ui.coreMergeNowBtn.MouseButton1Click:Connect(function()
+	if raidDodge.coreMerge.busy then
+		raidDodge.coreMerge.cancelRequested = true
+	else
+		raidDodge.coreMerge.runOnce(false)
+	end
+end)
 
 pcall(function()
 	local gr = ReplicatedStorage:FindFirstChild("GameRemotes")
@@ -3515,6 +3914,7 @@ end
 ui.closeBtn.MouseButton1Click:Connect(toggleMenu)
 enableDrag(ui.topBar, ui.mainFrame)
 enableDrag(ui.bagTopBar, ui.bagFrame)
+enableDrag(ui.coreTopBar, ui.coreFrame)
 enableDrag(ui.floatBtn, ui.floatBtn, toggleMenu)
 
 -- คีย์ลัด F (บิน) และ G (ยิงอัตโนมัติ)
@@ -3587,6 +3987,11 @@ table.insert(connections, RunService.Heartbeat:Connect(function()
 
 	if isAntiAfk and (now - lastAntiAfkPulse >= 60) then
 		pulseAntiAfk()
+	end
+
+	if raidDodge.coreMerge.enabled and not raidDodge.coreMerge.busy and (now - raidDodge.coreMerge.lastAutoCheck >= 5.0) then
+		raidDodge.coreMerge.lastAutoCheck = now
+		raidDodge.coreMerge.runOnce(true)
 	end
 
 	if raidDodge.enabled and raidDodge.isInRaid() and not isFlying and hum and hum.Health > 0 then
@@ -3996,6 +4401,8 @@ _G.__FlyScriptCleanup = function()
 	isFlyFollow = false
 	raidDodge.enabled = false
 	raidDodge.autoReplay = false
+	raidDodge.coreMerge.enabled = false
+	raidDodge.coreMerge.cancelRequested = true
 	raidDodge.clearAll()
 	autoSkipMode = "Off"
 	isChainAll = false
@@ -4027,6 +4434,7 @@ end
 
 updateSpeedUi()
 updatePriorityUi()
+raidDodge.coreMerge.updateUi()
 selectTab("Combat")
 suppressSave = true
 setAntiAfkState(isAntiAfk)
