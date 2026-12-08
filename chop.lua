@@ -1,5 +1,5 @@
 -- ========================================================
--- ⚡ [🎄UPD] Chop a Tree and Grow an Egg — ปรับความเร็ว & เดินเก็บผลไม้ (ไม่วาร์ป)
+-- 🪓 [🎄UPD] Chop a Tree and Grow an Egg — ฟันต้นไม้ & เก็บผลไม้ (ไม่วาร์ป)
 -- ========================================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -10,6 +10,11 @@ local CollectionService = game:GetService("CollectionService")
 local PathfindingService = game:GetService("PathfindingService")
 local Workspace = game:GetService("Workspace")
 local CoreGui = game:GetService("CoreGui")
+
+local okVU, VirtualUser = pcall(function() return game:GetService("VirtualUser") end)
+if not okVU then VirtualUser = nil end
+local okVIM, VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
+if not okVIM then VirtualInputManager = nil end
 
 local player = Players.LocalPlayer
 local CONFIG_FILE = "chop_fruit_home_config.json"
@@ -46,7 +51,9 @@ local EggGame = ReplicatedStorage:WaitForChild("EggGame")
 local Remotes = EggGame:WaitForChild("Remotes")
 local Travel = Remotes:WaitForChild("Travel")
 local TreeChop = Remotes:WaitForChild("TreeChop")
+local EquipBestPets = Remotes:FindFirstChild("EquipBestPets")
 local Zones = require(EggGame:WaitForChild("Zones"))
+local Config = require(EggGame:WaitForChild("Config"))
 local BatHitbox = require(EggGame:WaitForChild("BatHitbox"))
 local Trees = require(EggGame:WaitForChild("Trees"))
 
@@ -60,15 +67,21 @@ local origBatTouching = _G.__ChopFruitOrigBatTouching
 local baseTreeReach = _G.__ChopFruitOrigTreesReach
 
 local state = _G.__ChopFruitHomeState or {}
-if state.speedEnabled == nil then state.speedEnabled = false end
-if state.walkSpeed == nil then state.walkSpeed = 48 end
+state.speedEnabled = nil
+state.walkSpeed = nil
 if state.reachEnabled == nil then state.reachEnabled = false end
 if state.extraReach == nil then state.extraReach = 8 end
 if state.autoPickNearby == nil then state.autoPickNearby = true end
 if state.autoRunLoop == nil then state.autoRunLoop = false end
 if state.autoChopLoop == nil then state.autoChopLoop = false end
 if state.chopMutOnly == nil then state.chopMutOnly = true end
+if state.autoTrainWhenNoTree == nil then state.autoTrainWhenNoTree = true end
 if state.autoFeedEgg == nil then state.autoFeedEgg = false end
+if state.autoEquipBest == nil then state.autoEquipBest = false end
+state.autoCollectEggs = nil
+if state.autoTakeIncEgg == nil then state.autoTakeIncEgg = false end
+if state.minIncEggLevel == nil then state.minIncEggLevel = 1 end
+if state.antiAfkEnabled == nil then state.antiAfkEnabled = true end
 if state.pickMode == nil then state.pickMode = "BestXP" end -- "BestXP" | "Nearest"
 if state.minXP == nil then state.minXP = 0 end
 if state.tripCount == nil then state.tripCount = 0 end
@@ -88,8 +101,58 @@ local connections = {}
 local running = true
 local suppressSave = false
 local isBusy = false
-local baseNormalSpeed = 24
 local lastPickAttemptAt = 0
+local lastEquipBestAt = 0
+local lastTakeIncAttemptAt = {}
+local lastAfkPingAt = 0
+
+local function pulseAntiAfk()
+	lastAfkPingAt = os.clock()
+	if VirtualUser then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+	end
+	if VirtualInputManager then
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+		end)
+	end
+end
+
+local eggKeyToInfo = {}
+local eggLevelToInfo = {}
+local maxEggLevel = 22
+if Config and type(Config.Eggs) == "table" then
+	for idx, info in ipairs(Config.Eggs) do
+		if type(info) == "table" and type(info.Key) == "string" then
+			local lv = tonumber(info.Index) or idx
+			local rec = { level = lv, key = info.Key, name = tostring(info.Name or info.Key) }
+			eggKeyToInfo[info.Key] = rec
+			eggLevelToInfo[lv] = rec
+			if lv > maxEggLevel then maxEggLevel = lv end
+		end
+	end
+end
+
+local function getIncubatorEggLevel(inc)
+	local tier = inc and inc:GetAttribute("EggTier")
+	if type(tier) == "string" and eggKeyToInfo[tier] then
+		return eggKeyToInfo[tier].level, eggKeyToInfo[tier].name
+	end
+	local panel = inc and inc:FindFirstChild("EggContentsPanel", true)
+	local lbl = panel and panel:FindFirstChild("Label")
+	if lbl and lbl:IsA("TextLabel") then
+		local lvNum = tonumber(string.match(lbl.Text or "", "Lv%s*(%d+)"))
+		if lvNum then
+			local info = eggLevelToInfo[lvNum]
+			return lvNum, info and info.name or tostring(tier or ("Lv " .. lvNum))
+		end
+	end
+	return 1, tostring(tier or "Egg")
+end
 
 local function reportErr(err)
 	_G.__ChopFruitHomeLastError = tostring(err)
@@ -179,6 +242,31 @@ local function getHomeTargetPos()
 	return getSafeStartPos()
 end
 
+local function getTrainingPos()
+	local plot = getMyPlot()
+	if not plot then return nil end
+	local base = plot:FindFirstChild("Base")
+	local tr = base and base:FindFirstChild("Training")
+	if not tr then return nil end
+	local spot = tr:FindFirstChild("TrainingSpot") or tr:FindFirstChild("TrainingPad")
+	if spot and spot:IsA("BasePart") then
+		return spot.Position + Vector3.new(0, 1, 0)
+	end
+	local log = tr:FindFirstChild("TrainingLog")
+	if log and log:IsA("Model") then
+		return log:GetPivot().Position + Vector3.new(4, 1, 0)
+	end
+	return nil
+end
+
+local function isNearTraining()
+	if isInPvP() then return false end
+	local _, hrp = getCharParts()
+	local tPos = getTrainingPos()
+	if not hrp or not tPos then return false end
+	return (Vector3.new(hrp.Position.X - tPos.X, 0, hrp.Position.Z - tPos.Z)).Magnitude <= 4.5
+end
+
 local function getPickableFruits(ignoreMinXP)
 	local gf = Workspace:FindFirstChild("GroundFruits")
 	if not gf then return {} end
@@ -233,16 +321,6 @@ local function pickTargetFruit(mode)
 		return a.dist < b.dist
 	end)
 	return list[1]
-end
-
-local function applySpeedNow()
-	local _, _, hum = getCharParts()
-	if not hum then return end
-	if state.speedEnabled then
-		if hum.WalkSpeed ~= state.walkSpeed then
-			hum.WalkSpeed = state.walkSpeed
-		end
-	end
 end
 
 local function applyAttackReachNow()
@@ -315,6 +393,19 @@ local function tryFeedIncubatorNear()
 		end
 	end
 	return false
+end
+
+local function tryAutoEquipBest(force)
+	if not state.autoEquipBest then return false end
+	if not EquipBestPets or not EquipBestPets:IsA("RemoteEvent") then
+		EquipBestPets = Remotes:FindFirstChild("EquipBestPets")
+	end
+	if not EquipBestPets or not EquipBestPets:IsA("RemoteEvent") then return false end
+	local minInterval = force and 1.6 or 8.0
+	if os.clock() - lastEquipBestAt < minInterval then return false end
+	lastEquipBestAt = os.clock()
+	pcall(function() EquipBestPets:FireServer() end)
+	return true
 end
 
 local function equipAxeTool()
@@ -658,6 +749,138 @@ local function collectDroppedFruitNear(treePos, expectedFruit, expectedMut, expe
 	return player:GetAttribute("CarriedFruit") ~= nil
 end
 
+local function getPenEggSpace()
+	local penEggsRaw = player:GetAttribute("PenEggs")
+	local count = 0
+	if type(penEggsRaw) == "string" and #penEggsRaw > 2 then
+		local okDec, list = pcall(function() return HttpService:JSONDecode(penEggsRaw) end)
+		if okDec and type(list) == "table" then
+			count = #list
+		end
+	end
+	local maxEggs = tonumber(player:GetAttribute("PenEggsMax")) or (Config and tonumber(Config.PenEggsMax)) or 4
+	return count < maxEggs, count, maxEggs
+end
+
+local function findBestIncubatorToTake()
+	local plot = getMyPlot()
+	local incs = plot and plot:FindFirstChild("Incubators")
+	local _, hrp = getCharParts()
+	if not incs or not hrp then return nil end
+	local nowClock = os.clock()
+	local list = {}
+	for _, inc in ipairs(incs:GetChildren()) do
+		if inc:IsA("Model")
+			and inc:GetAttribute("Locked") ~= true
+			and inc:GetAttribute("EggInside") == true
+			and (inc:GetAttribute("OwnerUserId") == nil or inc:GetAttribute("OwnerUserId") == player.UserId)
+		then
+			if nowClock - (lastTakeIncAttemptAt[inc] or 0) >= 3.0 then
+				local eggLv, eggName = getIncubatorEggLevel(inc)
+				if eggLv >= (state.minIncEggLevel or 1) then
+					local pp = inc:FindFirstChild("EggPrompt", true)
+					if pp and pp:IsA("ProximityPrompt") then
+						local pos = (pp.Parent and pp.Parent:IsA("Attachment") and pp.Parent.WorldPosition)
+							or (pp.Parent and pp.Parent:IsA("BasePart") and pp.Parent.Position)
+							or inc:GetPivot().Position
+						local dist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(pos.X, 0, pos.Z)).Magnitude
+						table.insert(list, {
+							inc = inc,
+							prompt = pp,
+							pos = pos,
+							dist = dist,
+							level = eggLv,
+							eggName = eggName,
+							xp = tonumber(inc:GetAttribute("EggXP")) or 0,
+						})
+					end
+				end
+			end
+		end
+	end
+	if #list == 0 then return nil end
+	table.sort(list, function(a, b)
+		if a.level ~= b.level then return a.level > b.level end
+		if a.dist ~= b.dist then return a.dist < b.dist end
+		return a.xp > b.xp
+	end)
+	return list[1]
+end
+
+local function tryTakeIncubatorEgg(allowWalk)
+	if not state.autoTakeIncEgg then return false end
+	if isInPvP() or player:GetAttribute("CarriedFruit") ~= nil then return false end
+	local hasSpace, curCnt, maxEggs = getPenEggSpace()
+	if not hasSpace then
+		if allowWalk then
+			state.lastStatusText = string.format("🥚 คอกไข่เต็ม (%d/%d) รอที่ว่าง...", curCnt, maxEggs)
+		end
+		return false
+	end
+
+	local target = findBestIncubatorToTake()
+	if not target then return false end
+
+	if target.dist > 10.5 then
+		if not allowWalk then return false end
+		state.lastStatusText = string.format("🥚 กำลังเดินไปเก็บไข่ใน %s...", target.inc.Name)
+		local reached = walkToPos(target.pos, 7, function()
+			return (not state.autoTakeIncEgg)
+				or isInPvP()
+				or (player:GetAttribute("CarriedFruit") ~= nil)
+				or (target.inc:GetAttribute("EggInside") ~= true)
+				or (state.autoChopLoop and pickTargetTree() ~= nil)
+		end)
+		if not reached or not state.autoTakeIncEgg then return false end
+	end
+
+	local ch, hrp, hum = getCharParts()
+	if not ch or not hrp or target.inc:GetAttribute("EggInside") ~= true then return false end
+	local curDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(target.pos.X, 0, target.pos.Z)).Magnitude
+	if curDist > 11.5 then return false end
+
+	local eq = ch:FindFirstChildOfClass("Tool")
+	if eq and typeof(eq:GetAttribute("Fruit")) == "string" and hum then
+		pcall(function() hum:UnequipTools() end)
+		task.wait(0.2)
+	end
+
+	local pp = target.prompt
+	local waitEnd = os.clock() + 1.5
+	while running and state.autoTakeIncEgg and os.clock() < waitEnd do
+		if target.inc:GetAttribute("EggInside") ~= true then break end
+		if pp.Enabled and string.sub(pp.ActionText or "", 1, 4) == "Take" then
+			break
+		end
+		task.wait(0.1)
+	end
+
+	if target.inc:GetAttribute("EggInside") ~= true or not pp.Enabled or string.sub(pp.ActionText or "", 1, 4) ~= "Take" then
+		return false
+	end
+
+	lastTakeIncAttemptAt[target.inc] = os.clock()
+	state.lastStatusText = string.format("🥚 กำลังเก็บไข่จาก %s...", target.inc.Name)
+	local holdDur = math.clamp(tonumber(pp.HoldDuration) or 1.5, 0.2, 3.0)
+	pcall(function() pp:InputHoldBegin() end)
+	local holdEndAt = os.clock() + holdDur + 0.25
+	while running and state.autoTakeIncEgg and target.inc:GetAttribute("EggInside") == true and os.clock() < holdEndAt do
+		task.wait(0.1)
+	end
+	pcall(function() pp:InputHoldEnd() end)
+
+	if target.inc:GetAttribute("EggInside") == true and pp.Enabled and string.sub(pp.ActionText or "", 1, 4) == "Take" then
+		pcall(fireproximityprompt, pp)
+		task.wait(0.2)
+	end
+
+	if target.inc:GetAttribute("EggInside") ~= true then
+		state.lastStatusText = string.format("🥚 เก็บไข่จาก %s เข้าคอกแล้ว!", target.inc.Name)
+		return true
+	end
+	return false
+end
+
 -- ==========================================
 -- สร้าง GUI (Parent ใน PlayerGui)
 -- ==========================================
@@ -673,7 +896,7 @@ do
 
 	local floatBtn = Instance.new("TextButton")
 	floatBtn.Name = "FloatBtn"
-	floatBtn.Text = "⚡"
+	floatBtn.Text = "🪓"
 	floatBtn.Size = UDim2.fromOffset(44, 44)
 	floatBtn.Position = UDim2.new(0, 16, 0.5, -22)
 	floatBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
@@ -693,8 +916,8 @@ do
 
 	local main = Instance.new("Frame")
 	main.Name = "MainFrame"
-	main.Size = UDim2.fromOffset(296, 448)
-	main.Position = UDim2.new(0, 70, 0.5, -224)
+	main.Size = UDim2.fromOffset(296, 486)
+	main.Position = UDim2.new(0, 70, 0.5, -243)
 	main.BackgroundColor3 = Color3.fromRGB(18, 21, 30)
 	main.BorderSizePixel = 0
 	main.Parent = sg
@@ -718,7 +941,7 @@ do
 	ui.topBar = topBar
 
 	local title = Instance.new("TextLabel")
-	title.Text = "⚡ วิ่งเร็ว & เก็บผลไม้ (ไม่วาร์ป)"
+	title.Text = "🪓 ฟันต้นไม้ & เก็บผลไม้ (ไม่วาร์ป)"
 	title.Size = UDim2.new(1, -36, 1, 0)
 	title.Position = UDim2.new(0, 10, 0, 0)
 	title.BackgroundTransparency = 1
@@ -789,43 +1012,44 @@ do
 	ic.Parent = infoBox
 
 	ui.groundLbl = makeLabel("ผลไม้บนพื้น: -", 18, 40, 260, 17, Color3.fromRGB(255, 225, 135), 11)
-	ui.carryLbl = makeLabel("ถืออยู่: ว่าง | วิ่งเร็ว: 24", 18, 57, 260, 17, Color3.fromRGB(165, 235, 200), 10)
+	ui.carryLbl = makeLabel("ถืออยู่: ว่าง | รอบ: 0", 18, 57, 260, 17, Color3.fromRGB(165, 235, 200), 10)
 	ui.lastLbl = makeLabel("ล่าสุด: -", 18, 74, 260, 17, Color3.fromRGB(175, 215, 255), 10)
 
-	-- ส่วนปรับความเร็ว (WalkSpeed)
-	ui.speedToggleBtn = makeBtn("SpeedToggleBtn", "⚡ วิ่งเร็ว: ปิดอยู่", 10, 102, 276, 30, Color3.fromRGB(155, 52, 52), 12)
-	makeLabel("ความเร็ว:", 10, 139, 58, 24, Color3.fromRGB(190, 205, 230), 10)
-	ui.minusSpeedBtn = makeBtn("MinusSpeedBtn", "-5", 72, 138, 42, 26, Color3.fromRGB(48, 56, 76), 11)
-	ui.speedValLbl = makeLabel("48", 118, 139, 54, 24, Color3.fromRGB(130, 235, 255), 12, Enum.TextXAlignment.Center)
-	ui.plusSpeedBtn = makeBtn("PlusSpeedBtn", "+5", 176, 138, 42, 26, Color3.fromRGB(48, 56, 76), 11)
-	ui.resetSpeedBtn = makeBtn("ResetSpeedBtn", "ปกติ", 224, 138, 62, 26, Color3.fromRGB(64, 72, 92), 10)
-
-	-- โหมดเก็บผลไม้อัตโนมัติ (ใกล้ตัว) + โหมดวิ่งไปเก็บ/วิ่งกลับบ้าน (MoveTo)
-	ui.autoPickNearbyBtn = makeBtn("AutoPickNearbyBtn", "🍎 Auto เก็บเมื่อวิ่งผ่าน (<=10m): เปิด", 10, 172, 276, 26, Color3.fromRGB(46, 132, 82), 10)
-	ui.autoRunBtn = makeBtn("AutoRunBtn", "🏃 Auto วิ่งเก็บ + กลับจุดเริ่ม (ไม่วาร์ป): ปิด", 10, 204, 276, 28, Color3.fromRGB(62, 68, 86), 10)
+	-- โหมดเก็บผลไม้อัตโนมัติ (ใกล้ตัว) + โหมดวิ่งไปเก็บ/วิ่งกลับจุดเริ่ม (MoveTo)
+	ui.autoPickNearbyBtn = makeBtn("AutoPickNearbyBtn", "🍎 Auto เก็บเมื่อวิ่งผ่าน (<=10m): เปิด", 10, 102, 276, 26, Color3.fromRGB(46, 132, 82), 10)
+	ui.autoRunBtn = makeBtn("AutoRunBtn", "🏃 Auto วิ่งเก็บ + กลับจุดเริ่ม (ไม่วาร์ป): ปิด", 10, 134, 276, 28, Color3.fromRGB(62, 68, 86), 10)
 
 	-- ตัวเลือกย่อย
-	ui.pickModeBtn = makeBtn("PickModeBtn", "โหมด: XP สูงสุด", 10, 238, 135, 24, Color3.fromRGB(52, 60, 82), 10)
-	ui.minXpBtn = makeBtn("MinXpBtn", "ขั้นต่ำ XP: ทั้งหมด", 151, 238, 135, 24, Color3.fromRGB(52, 60, 82), 10)
-	ui.autoFeedBtn = makeBtn("AutoFeedBtn", "🥚 ป้อนไข่เมื่อถึงหน้าเครื่องฟัก: ปิด", 10, 266, 276, 22, Color3.fromRGB(52, 60, 82), 9)
+	ui.pickModeBtn = makeBtn("PickModeBtn", "โหมด: XP สูงสุด", 10, 168, 135, 24, Color3.fromRGB(52, 60, 82), 10)
+	ui.minXpBtn = makeBtn("MinXpBtn", "ขั้นต่ำ XP: ทั้งหมด", 151, 168, 135, 24, Color3.fromRGB(52, 60, 82), 10)
+	ui.autoFeedBtn = makeBtn("AutoFeedBtn", "🥚 ป้อนไข่เมื่อถึงหน้าเครื่องฟัก: ปิด", 10, 196, 276, 22, Color3.fromRGB(52, 60, 82), 9)
 
 	-- เพิ่มระยะโจมตี Bat & ระยะตัดต้นไม้ Axe
-	ui.reachToggleBtn = makeBtn("ReachToggleBtn", "⚔️ ระยะตี/ตัด: ปิดอยู่", 10, 294, 156, 24, Color3.fromRGB(130, 56, 56), 10)
-	ui.minusReachBtn = makeBtn("MinusReachBtn", "-2", 172, 294, 32, 24, Color3.fromRGB(48, 56, 76), 10)
-	ui.reachValLbl = makeLabel("+8m", 206, 294, 44, 24, Color3.fromRGB(255, 215, 130), 11, Enum.TextXAlignment.Center)
-	ui.plusReachBtn = makeBtn("PlusReachBtn", "+2", 254, 294, 32, 24, Color3.fromRGB(48, 56, 76), 10)
-	ui.reachInfoLbl = makeLabel("ไม้ตี Bat: ปกติ | ขวานตัดไม้: 12m", 10, 321, 276, 17, Color3.fromRGB(165, 185, 215), 9)
+	ui.reachToggleBtn = makeBtn("ReachToggleBtn", "⚔️ ระยะตี/ตัด: ปิดอยู่", 10, 224, 156, 24, Color3.fromRGB(130, 56, 56), 10)
+	ui.minusReachBtn = makeBtn("MinusReachBtn", "-2", 172, 224, 32, 24, Color3.fromRGB(48, 56, 76), 10)
+	ui.reachValLbl = makeLabel("+8m", 206, 224, 44, 24, Color3.fromRGB(255, 215, 130), 11, Enum.TextXAlignment.Center)
+	ui.plusReachBtn = makeBtn("PlusReachBtn", "+2", 254, 224, 32, 24, Color3.fromRGB(48, 56, 76), 10)
+	ui.reachInfoLbl = makeLabel("ไม้ตี Bat: ปกติ | ขวานตัดไม้: 12m", 10, 251, 276, 17, Color3.fromRGB(165, 185, 215), 9)
 
 	-- Auto ฟันต้นไม้ (เลือกติดสถานะ / Giant & ไม่เกินพลังเรา)
-	ui.autoChopBtn = makeBtn("AutoChopBtn", "🪓 Auto ฟันต้นไม้: ปิด", 10, 344, 178, 24, Color3.fromRGB(62, 68, 86), 10)
-	ui.chopMutBtn = makeBtn("ChopMutBtn", "สถานะ+Giant", 194, 344, 92, 24, Color3.fromRGB(72, 62, 118), 9)
-	ui.chopInfoLbl = makeLabel("พลังเรา: - | สถานะ/Giant (<=พลัง): 0", 10, 371, 276, 17, Color3.fromRGB(190, 230, 175), 9)
+	ui.autoChopBtn = makeBtn("AutoChopBtn", "🪓 Auto ฟันต้นไม้: ปิด", 10, 274, 178, 24, Color3.fromRGB(62, 68, 86), 10)
+	ui.chopMutBtn = makeBtn("ChopMutBtn", "สถานะ+Giant", 194, 274, 92, 24, Color3.fromRGB(72, 62, 118), 9)
+	ui.chopInfoLbl = makeLabel("พลังเรา: - | สถานะ/Giant (<=พลัง): 0", 10, 301, 276, 17, Color3.fromRGB(190, 230, 175), 9)
+	ui.autoTrainIdleBtn = makeBtn("AutoTrainIdleBtn", "💪 ไม่มีต้นไม้ให้กลับไป Train: เปิด", 10, 322, 276, 24, Color3.fromRGB(48, 120, 132), 10)
+	ui.autoEquipBestBtn = makeBtn("AutoEquipBestBtn", "🐾 Equip Best: ปิด", 10, 350, 135, 24, Color3.fromRGB(62, 68, 86), 9)
+	ui.autoTakeIncEggBtn = makeBtn("AutoTakeIncEggBtn", "🥚 เก็บไข่เครื่องฟัก: ปิด", 151, 350, 135, 24, Color3.fromRGB(62, 68, 86), 9)
+
+	makeLabel("ระดับไข่ >=:", 10, 378, 66, 22, Color3.fromRGB(255, 225, 165), 10)
+	ui.minusEggLvBtn = makeBtn("MinusEggLvBtn", "-", 80, 378, 28, 22, Color3.fromRGB(48, 56, 76), 12)
+	ui.eggLvLbl = makeLabel("Lv.1+ (Moss Egg)", 110, 378, 144, 22, Color3.fromRGB(165, 235, 200), 10, Enum.TextXAlignment.Center)
+	ui.plusEggLvBtn = makeBtn("PlusEggLvBtn", "+", 258, 378, 28, 22, Color3.fromRGB(48, 56, 76), 12)
+	ui.antiAfkBtn = makeBtn("AntiAfkBtn", "🛡️ Anti AFK (กันเตะ + กันเด้งเซิร์ฟ): เปิด", 10, 405, 276, 22, Color3.fromRGB(46, 128, 98), 9)
 
 	-- ปุ่มวาร์ปเฉพาะในโซนปลอดภัย (เหมือนเกมปกติ)
-	ui.goBaseBtn = makeBtn("GoBaseBtn", "🏠 กลับฐาน (นอก PvP)", 10, 394, 135, 22, Color3.fromRGB(135, 88, 46), 9)
-	ui.goTreesBtn = makeBtn("GoTreesBtn", "🌲 ไปป่า (นอก PvP)", 151, 394, 135, 22, Color3.fromRGB(48, 102, 74), 9)
+	ui.goBaseBtn = makeBtn("GoBaseBtn", "🏠 กลับฐาน (นอก PvP)", 10, 433, 135, 22, Color3.fromRGB(135, 88, 46), 9)
+	ui.goTreesBtn = makeBtn("GoTreesBtn", "🌲 ไปป่า (นอก PvP)", 151, 433, 135, 22, Color3.fromRGB(48, 102, 74), 9)
 
-	ui.statusLabel = makeLabel("สถานะ: พร้อมทำงาน", 10, 422, 276, 15, Color3.fromRGB(170, 220, 255), 10)
+	ui.statusLabel = makeLabel("สถานะ: พร้อมทำงาน", 10, 461, 276, 15, Color3.fromRGB(170, 220, 255), 10)
 end
 
 -- ==========================================
@@ -850,21 +1074,10 @@ local function refreshUi()
 			ui.groundLbl.Text = string.format("ผลไม้บนพื้น: %d ชิ้น", #fruits)
 		end
 
-		local _, _, hum = getCharParts()
-		local curSpd = hum and math.round(hum.WalkSpeed) or 0
 		local carried = player:GetAttribute("CarriedFruit")
-		ui.carryLbl.Text = string.format("ถือ: %s | วิ่งจริง: %d | รอบ: %d",
-			carried and tostring(carried) or "ว่าง", curSpd, state.tripCount)
+		ui.carryLbl.Text = string.format("ถือ: %s | รอบ: %d",
+			carried and tostring(carried) or "ว่าง", state.tripCount)
 		ui.lastLbl.Text = "ล่าสุด: " .. tostring(state.lastFruitText)
-
-		if state.speedEnabled then
-			ui.speedToggleBtn.Text = string.format("⚡ วิ่งเร็ว: เปิด (%d)", state.walkSpeed)
-			ui.speedToggleBtn.BackgroundColor3 = Color3.fromRGB(38, 138, 86)
-		else
-			ui.speedToggleBtn.Text = "⚡ วิ่งเร็ว: ปิดอยู่"
-			ui.speedToggleBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
-		end
-		ui.speedValLbl.Text = tostring(state.walkSpeed)
 
 		if state.autoPickNearby then
 			ui.autoPickNearbyBtn.Text = "🍎 Auto เก็บเมื่อวิ่งผ่าน (<=10m): เปิด"
@@ -882,7 +1095,7 @@ local function refreshUi()
 			ui.autoRunBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
 		end
 
-		if state.speedEnabled or state.autoRunLoop or state.autoChopLoop then
+		if state.autoRunLoop or state.autoChopLoop then
 			ui.floatStroke.Color = Color3.fromRGB(80, 240, 150)
 		else
 			ui.floatStroke.Color = Color3.fromRGB(110, 215, 255)
@@ -923,6 +1136,43 @@ local function refreshUi()
 		local _, mutCount, myForce = getEligibleTrees(false)
 		ui.chopInfoLbl.Text = string.format("พลังเรา: %s | สถานะ/Giant (<=พลัง): %d", abbr(myForce), mutCount)
 
+		if state.autoTrainWhenNoTree then
+			ui.autoTrainIdleBtn.Text = "💪 ไม่มีต้นไม้ให้กลับไป Train: เปิด"
+			ui.autoTrainIdleBtn.BackgroundColor3 = Color3.fromRGB(48, 120, 132)
+		else
+			ui.autoTrainIdleBtn.Text = "💪 ไม่มีต้นไม้ให้กลับไป Train: ปิด"
+			ui.autoTrainIdleBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+		end
+
+		if state.autoEquipBest then
+			ui.autoEquipBestBtn.Text = "🐾 Equip Best: เปิด"
+			ui.autoEquipBestBtn.BackgroundColor3 = Color3.fromRGB(46, 138, 92)
+		else
+			ui.autoEquipBestBtn.Text = "🐾 Equip Best: ปิด"
+			ui.autoEquipBestBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+		end
+
+		if state.autoTakeIncEgg then
+			ui.autoTakeIncEggBtn.Text = "🥚 เก็บไข่เครื่องฟัก: เปิด"
+			ui.autoTakeIncEggBtn.BackgroundColor3 = Color3.fromRGB(46, 138, 92)
+		else
+			ui.autoTakeIncEggBtn.Text = "🥚 เก็บไข่เครื่องฟัก: ปิด"
+			ui.autoTakeIncEggBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+		end
+
+		local reqLv = math.clamp(math.floor(tonumber(state.minIncEggLevel) or 1), 1, maxEggLevel)
+		local lvInfo = eggLevelToInfo[reqLv]
+		local lvName = lvInfo and lvInfo.name or ("Lv " .. reqLv)
+		ui.eggLvLbl.Text = string.format("Lv.%d+ (%s)", reqLv, lvName)
+
+		if state.antiAfkEnabled then
+			ui.antiAfkBtn.Text = "🛡️ Anti AFK (กันเตะ + กันเด้งเซิร์ฟ): เปิด"
+			ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(46, 128, 98)
+		else
+			ui.antiAfkBtn.Text = "🛡️ Anti AFK (กันเตะ + กันเด้งเซิร์ฟ): ปิด"
+			ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+		end
+
 		ui.statusLabel.Text = "สถานะ: " .. tostring(state.lastStatusText)
 	end, debug.traceback)
 	if not ok then
@@ -936,15 +1186,18 @@ local function saveConfig()
 		local mPos = ui.main.Position
 		local fPos = ui.floatBtn.Position
 		writefile(CONFIG_FILE, HttpService:JSONEncode({
-			speedEnabled = state.speedEnabled,
-			walkSpeed = state.walkSpeed,
 			reachEnabled = state.reachEnabled,
 			extraReach = state.extraReach,
 			autoPickNearby = state.autoPickNearby,
 			autoRunLoop = state.autoRunLoop,
 			autoChopLoop = state.autoChopLoop,
 			chopMutOnly = state.chopMutOnly,
+			autoTrainWhenNoTree = state.autoTrainWhenNoTree,
 			autoFeedEgg = state.autoFeedEgg,
+			autoEquipBest = state.autoEquipBest,
+			autoTakeIncEgg = state.autoTakeIncEgg,
+			minIncEggLevel = state.minIncEggLevel,
+			antiAfkEnabled = state.antiAfkEnabled,
 			pickMode = state.pickMode,
 			minXP = state.minXP,
 			mainPos = { mPos.X.Scale, mPos.X.Offset, mPos.Y.Scale, mPos.Y.Offset },
@@ -960,15 +1213,18 @@ local function loadConfig()
 	local okDec, cfg = pcall(function() return HttpService:JSONDecode(raw) end)
 	if not okDec or type(cfg) ~= "table" then return end
 	suppressSave = true
-	if type(cfg.speedEnabled) == "boolean" then state.speedEnabled = cfg.speedEnabled end
-	if type(cfg.walkSpeed) == "number" then state.walkSpeed = math.clamp(math.floor(cfg.walkSpeed), 16, 150) end
 	if type(cfg.reachEnabled) == "boolean" then state.reachEnabled = cfg.reachEnabled end
 	if type(cfg.extraReach) == "number" then state.extraReach = math.clamp(math.floor(cfg.extraReach), 0, 30) end
 	if type(cfg.autoPickNearby) == "boolean" then state.autoPickNearby = cfg.autoPickNearby end
 	if type(cfg.autoRunLoop) == "boolean" then state.autoRunLoop = cfg.autoRunLoop end
 	if type(cfg.autoChopLoop) == "boolean" then state.autoChopLoop = cfg.autoChopLoop end
 	if type(cfg.chopMutOnly) == "boolean" then state.chopMutOnly = cfg.chopMutOnly end
+	if type(cfg.autoTrainWhenNoTree) == "boolean" then state.autoTrainWhenNoTree = cfg.autoTrainWhenNoTree end
 	if type(cfg.autoFeedEgg) == "boolean" then state.autoFeedEgg = cfg.autoFeedEgg end
+	if type(cfg.autoEquipBest) == "boolean" then state.autoEquipBest = cfg.autoEquipBest end
+	if type(cfg.autoTakeIncEgg) == "boolean" then state.autoTakeIncEgg = cfg.autoTakeIncEgg end
+	if type(cfg.minIncEggLevel) == "number" then state.minIncEggLevel = math.clamp(math.floor(cfg.minIncEggLevel), 1, maxEggLevel) end
+	if type(cfg.antiAfkEnabled) == "boolean" then state.antiAfkEnabled = cfg.antiAfkEnabled end
 	if cfg.pickMode == "BestXP" or cfg.pickMode == "Nearest" then state.pickMode = cfg.pickMode end
 	if type(cfg.minXP) == "number" then state.minXP = cfg.minXP end
 	if type(cfg.mainPos) == "table" and #cfg.mainPos == 4 then
@@ -983,58 +1239,6 @@ end
 -- ==========================================
 -- ปุ่มควบคุม & Event
 -- ==========================================
-ui.speedToggleBtn.MouseButton1Click:Connect(function()
-	local ok, err = xpcall(function()
-		local _, _, hum = getCharParts()
-		if not state.speedEnabled and hum and hum.WalkSpeed > 10 then
-			baseNormalSpeed = hum.WalkSpeed
-		end
-		state.speedEnabled = not state.speedEnabled
-		if state.speedEnabled then
-			applySpeedNow()
-			state.lastStatusText = string.format("เปิดวิ่งเร็ว %d แล้ว", state.walkSpeed)
-		else
-			if hum then hum.WalkSpeed = baseNormalSpeed end
-			state.lastStatusText = "ปิดวิ่งเร็ว (กลับความเร็วปกติ)"
-		end
-		refreshUi()
-		saveConfig()
-	end, debug.traceback)
-	if not ok then reportErr(err) end
-end)
-
-ui.minusSpeedBtn.MouseButton1Click:Connect(function()
-	local ok, err = xpcall(function()
-		state.walkSpeed = math.clamp(state.walkSpeed - 5, 16, 150)
-		applySpeedNow()
-		refreshUi()
-		saveConfig()
-	end, debug.traceback)
-	if not ok then reportErr(err) end
-end)
-
-ui.plusSpeedBtn.MouseButton1Click:Connect(function()
-	local ok, err = xpcall(function()
-		state.walkSpeed = math.clamp(state.walkSpeed + 5, 16, 150)
-		applySpeedNow()
-		refreshUi()
-		saveConfig()
-	end, debug.traceback)
-	if not ok then reportErr(err) end
-end)
-
-ui.resetSpeedBtn.MouseButton1Click:Connect(function()
-	local ok, err = xpcall(function()
-		state.speedEnabled = false
-		local _, _, hum = getCharParts()
-		if hum then hum.WalkSpeed = baseNormalSpeed end
-		state.lastStatusText = "คืนค่าความเร็วปกติแล้ว"
-		refreshUi()
-		saveConfig()
-	end, debug.traceback)
-	if not ok then reportErr(err) end
-end)
-
 ui.autoPickNearbyBtn.MouseButton1Click:Connect(function()
 	local ok, err = xpcall(function()
 		state.autoPickNearby = not state.autoPickNearby
@@ -1139,6 +1343,104 @@ ui.chopMutBtn.MouseButton1Click:Connect(function()
 	if not ok then reportErr(err) end
 end)
 
+ui.autoTrainIdleBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.autoTrainWhenNoTree = not state.autoTrainWhenNoTree
+		state.lastStatusText = state.autoTrainWhenNoTree and "เปิด: ไม่มีต้นไม้ให้เดินกลับไป Train" or "ปิด: ไม่มีต้นไม้ให้รออยู่เฉยๆ"
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+ui.autoEquipBestBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.autoEquipBest = not state.autoEquipBest
+		if state.autoEquipBest then
+			tryAutoEquipBest(true)
+			state.lastStatusText = "เปิด Auto Equip Best Pets แล้ว"
+		else
+			state.lastStatusText = "ปิด Auto Equip Best Pets แล้ว"
+		end
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+ui.autoTakeIncEggBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.autoTakeIncEgg = not state.autoTakeIncEgg
+		state.lastStatusText = state.autoTakeIncEgg and "เปิดเก็บไข่ในเครื่องฟักแล้ว" or "ปิดเก็บไข่ในเครื่องฟักแล้ว"
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+ui.minusEggLvBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.minIncEggLevel = math.clamp((math.floor(tonumber(state.minIncEggLevel) or 1)) - 1, 1, maxEggLevel)
+		local info = eggLevelToInfo[state.minIncEggLevel]
+		state.lastStatusText = string.format("ตั้งเก็บไข่เครื่องฟัก: Lv.%d+ (%s)", state.minIncEggLevel, info and info.name or "")
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+ui.plusEggLvBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.minIncEggLevel = math.clamp((math.floor(tonumber(state.minIncEggLevel) or 1)) + 1, 1, maxEggLevel)
+		local info = eggLevelToInfo[state.minIncEggLevel]
+		state.lastStatusText = string.format("ตั้งเก็บไข่เครื่องฟัก: Lv.%d+ (%s)", state.minIncEggLevel, info and info.name or "")
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+ui.antiAfkBtn.MouseButton1Click:Connect(function()
+	local ok, err = xpcall(function()
+		state.antiAfkEnabled = not state.antiAfkEnabled
+		if state.antiAfkEnabled then
+			pulseAntiAfk()
+			state.lastStatusText = "เปิด Anti AFK แล้ว"
+		else
+			state.lastStatusText = "ปิด Anti AFK แล้ว"
+		end
+		refreshUi()
+		saveConfig()
+	end, debug.traceback)
+	if not ok then reportErr(err) end
+end)
+
+table.insert(connections, player.Idled:Connect(function()
+	if running and state.antiAfkEnabled then
+		pulseAntiAfk()
+	end
+end))
+
+table.insert(connections, player:GetAttributeChangedSignal("Hatched"):Connect(function()
+	if state.autoEquipBest then
+		task.delay(0.35, function()
+			if running and state.autoEquipBest then
+				tryAutoEquipBest(true)
+			end
+		end)
+	end
+end))
+
+table.insert(connections, player:GetAttributeChangedSignal("PenLimit"):Connect(function()
+	if state.autoEquipBest then
+		task.delay(0.35, function()
+			if running and state.autoEquipBest then
+				tryAutoEquipBest(true)
+			end
+		end)
+	end
+end))
+
 -- ใช้ปุ่ม Travel ได้เฉพาะนอกโซน PvP เหมือนปุ่มเกมจริงเท่านั้น เพื่อความปลอดภัย
 ui.goBaseBtn.MouseButton1Click:Connect(function()
 	if isInPvP() then
@@ -1201,26 +1503,27 @@ end
 enableDrag(ui.topBar, ui.main)
 enableDrag(ui.floatBtn, ui.floatBtn, toggleMain)
 
--- รักษา WalkSpeed เมื่อเปิดใช้งาน
-table.insert(connections, RunService.Heartbeat:Connect(function()
-	if not running then return end
-	if state.speedEnabled then
-		applySpeedNow()
-	end
-end))
-
 -- ลูป Auto เก็บใกล้ตัว + Auto วิ่งเดิน (MoveTo)
 task.spawn(function()
 	while running do
 		local okLoop, errLoop = xpcall(function()
+			if state.antiAfkEnabled and (os.clock() - lastAfkPingAt >= 55) then
+				pulseAntiAfk()
+			end
 			if state.autoPickNearby and (not state.autoChopLoop) then
 				tryPickNearbyFruit()
 			end
 			if state.autoFeedEgg then
 				tryFeedIncubatorNear()
 			end
+			if state.autoEquipBest then
+				tryAutoEquipBest(false)
+			end
+			if state.autoTakeIncEgg and not isBusy then
+				tryTakeIncubatorEgg(false)
+			end
 
-			if (state.autoRunLoop or state.autoChopLoop) and not isBusy then
+			if (state.autoRunLoop or state.autoChopLoop or state.autoTakeIncEgg) and not isBusy then
 				isBusy = true
 				local okR, errR = xpcall(function()
 					if player:GetAttribute("CarriedFruit") == nil then
@@ -1270,6 +1573,7 @@ task.spawn(function()
 						if (not handledTree) and state.autoRunLoop and player:GetAttribute("CarriedFruit") == nil then
 							local target = pickTargetFruit(state.pickMode)
 							if target then
+								handledTree = true
 								state.lastStatusText = string.format("🏃 วิ่งไปหา %s (%s XP)...", target.name, abbr(target.xp))
 								local reached = walkToPos(target.pos, math.max(5, target.maxDist - 1.5), function()
 									return (not state.autoRunLoop) or (not target.model.Parent) or (player:GetAttribute("CarriedFruit") ~= nil)
@@ -1278,7 +1582,42 @@ task.spawn(function()
 									fireproximityprompt(target.prompt)
 									task.wait(0.25)
 								end
-							else
+							end
+						end
+
+						if (not handledTree) and state.autoTakeIncEgg and (not isInPvP()) and player:GetAttribute("CarriedFruit") == nil then
+							if tryTakeIncubatorEgg(true) then
+								handledTree = true
+							end
+						end
+
+						if (not handledTree) and player:GetAttribute("CarriedFruit") == nil then
+							if state.autoChopLoop and state.autoTrainWhenNoTree then
+								if isInPvP() then
+									state.lastStatusText = "🏃 ไม่มีต้นไม้ กำลังเดินออกจากป่าไป Train..."
+									walkToPos(getSafeStartPos(), 5, function()
+										return (not state.autoChopLoop) or (not state.autoTrainWhenNoTree) or (player:GetAttribute("CarriedFruit") ~= nil) or (pickTargetTree() ~= nil)
+									end)
+								end
+								if running and state.autoChopLoop and state.autoTrainWhenNoTree and (not isInPvP()) and player:GetAttribute("CarriedFruit") == nil and pickTargetTree() == nil then
+									local trainPos = getTrainingPos()
+									if trainPos and not isNearTraining() then
+										state.lastStatusText = "💪 กำลังเดินไปจุด Train (รอต้นไม้เกิด)..."
+										walkToPos(trainPos, 4, function()
+											return (not state.autoChopLoop) or (not state.autoTrainWhenNoTree) or (player:GetAttribute("CarriedFruit") ~= nil) or (pickTargetTree() ~= nil)
+										end)
+									end
+									if isNearTraining() and pickTargetTree() == nil then
+										equipAxeTool()
+										state.lastStatusText = "💪 กำลัง Train รอต้นไม้เกิด..."
+									end
+								end
+							elseif state.autoChopLoop then
+								local myF = tonumber(player:GetAttribute("Force")) or 0
+								state.lastStatusText = state.chopMutOnly
+									and string.format("รอต้นติดสถานะ/Giant (พลัง <= %s)...", abbr(myF))
+									or string.format("รอต้นไม้เกิด (พลัง <= %s)...", abbr(myF))
+							elseif state.autoRunLoop then
 								state.lastStatusText = "รอผลไม้เกิดบนพื้น..."
 							end
 						end
@@ -1319,28 +1658,14 @@ _G.__ChopFruitHomeCleanup = function()
 	running = false
 	Trees.Reach = baseTreeReach
 	BatHitbox.touching = origBatTouching
-	local _, _, hum = getCharParts()
-	if hum and state.speedEnabled then
-		pcall(function() hum.WalkSpeed = baseNormalSpeed end)
-	end
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
 	table.clear(connections)
 end
 
-do
-	local _, _, hum = getCharParts()
-	if hum and hum.WalkSpeed > 10 then
-		baseNormalSpeed = hum.WalkSpeed
-	end
-end
-
 loadConfig()
-if state.speedEnabled then
-	applySpeedNow()
-end
 applyAttackReachNow()
 refreshUi()
-print(string.format("[ChopFruitHome] Loaded (No-Warp Speed + Reach Mode)! speedEnabled=%s walkSpeed=%d reachEnabled=%s extraReach=%d",
-	tostring(state.speedEnabled), state.walkSpeed, tostring(state.reachEnabled), state.extraReach))
+print(string.format("[ChopFruitHome] Loaded (Normal Speed + No-Warp Mode)! reachEnabled=%s extraReach=%d",
+	tostring(state.reachEnabled), state.extraReach))
