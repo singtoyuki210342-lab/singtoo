@@ -1,5 +1,5 @@
 -- ========================================================
--- 🗼 [UPD 8] Build a Ball — Auto Tower (วนฟาร์มเฉพาะด่านที่ไหว).
+-- 🗼 [UPD 8] Build a Ball — Auto Tower (วนฟาร์มเฉพาะด่านที่ไหว)
 -- ========================================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,7 +16,8 @@ local okVIM, VirtualInputManager = pcall(function() return game:GetService("Virt
 if not okVIM then VirtualInputManager = nil end
 
 local player = Players.LocalPlayer
-local CONFIG_FILE = "build_a_ball_tower_config.json"
+local LEGACY_CONFIG_FILE = "build_a_ball_tower_config.json"
+local CONFIG_FILE = "build_a_ball_tower_v2.json"
 
 if _G.__BuildABallTowerCleanup then
 	pcall(_G.__BuildABallTowerCleanup)
@@ -42,17 +43,42 @@ local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local Act = Remotes:WaitForChild("Act")
 
 local Config = require(Shared:WaitForChild("Config"))
+local Crates = require(Shared:WaitForChild("Crates"))
 local Format = require(Shared:WaitForChild("Format"))
 
 local ClientFolder = player:WaitForChild("PlayerScripts"):WaitForChild("Client")
 local Fight = require(ClientFolder:WaitForChild("Fight"))
 local FightHud = require(ClientFolder:WaitForChild("FightHud"))
+local Shop = require(ClientFolder:WaitForChild("Shop"))
 local Tower = require(ClientFolder:WaitForChild("Tower"))
 local Ui = require(ClientFolder:WaitForChild("Ui"))
 
 restoreCapability()
 
 local LAST_FLOOR = tonumber(Config and Config.LAST_FLOOR) or 60
+
+local CRATE_LIST = {}
+do
+	local order = (Crates and type(Crates.order) == "table" and Crates.order) or {
+		"wooden", "stone", "iron", "gold", "diamond", "obsidian",
+		"pickaxe", "dagger", "sword", "axe", "shield", "bow",
+	}
+	for _, cid in ipairs(order) do
+		local info = Crates and Crates[cid]
+		if type(info) == "table" then
+			local colTbl = info.color
+			local col = (type(colTbl) == "table" and #colTbl >= 3)
+				and Color3.fromRGB(colTbl[1], colTbl[2], colTbl[3])
+				or Color3.fromRGB(160, 175, 205)
+			table.insert(CRATE_LIST, {
+				id = cid,
+				name = tostring(info.name or cid),
+				price = tonumber(info.price) or 0,
+				color = col,
+			})
+		end
+	end
+end
 
 -- ==========================================
 -- State & Config
@@ -70,11 +96,20 @@ end
 if state.useElevator == nil then state.useElevator = true end
 if state.autoSpeed == nil then state.autoSpeed = true end
 if state.autoIv2x == nil then state.autoIv2x = true end
+if state.autoBuyCrates == nil then state.autoBuyCrates = true end
+if state.showCratePanel == nil then state.showCratePanel = true end
+if type(state.selectedCrates) ~= "table" then state.selectedCrates = {} end
+for _, cInfo in ipairs(CRATE_LIST) do
+	if state.selectedCrates[cInfo.id] == nil then
+		state.selectedCrates[cInfo.id] = false
+	end
+end
 if state.antiAfk == nil then state.antiAfk = true end
 if state.winCount == nil then state.winCount = 0 end
 if state.lossCount == nil then state.lossCount = 0 end
 if state.cashOutCount == nil then state.cashOutCount = 0 end
 if state.ivPopCount == nil then state.ivPopCount = 0 end
+if state.cratesBoughtCount == nil then state.cratesBoughtCount = 0 end
 if state.lastStatus == nil then state.lastStatus = "พร้อมทำงาน" end
 _G.__BuildABallTowerState = state
 
@@ -97,6 +132,7 @@ local lastHandledPopupKey = nil
 local lastTouchPadAt = 0
 local lastSpeedSetAt = 0
 local lastAfkPing = 0
+local lastCrateBuyAt = 0
 local currentFightingFloor = nil
 local clickedIvPopBtns = setmetatable({}, { __mode = "k" })
 
@@ -282,7 +318,7 @@ do
 	sg.Name = "BuildABallTowerGui"
 	sg.ResetOnSpawn = false
 	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-	sg.DisplayOrder = 50
+	sg.DisplayOrder = 2000
 	sg.Parent = CoreGui
 	ui.sg = sg
 
@@ -294,7 +330,7 @@ do
 	floatBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
 	floatBtn.Font = Enum.Font.GothamBold
 	floatBtn.TextSize = 12
-	floatBtn.Text = "🗼 Tower"
+	floatBtn.Text = "📌 เมนู"
 	floatBtn.AutoButtonColor = true
 	floatBtn.Parent = sg
 	ui.floatBtn = floatBtn
@@ -310,8 +346,8 @@ do
 
 	local main = Instance.new("Frame")
 	main.Name = "MainFrame"
-	main.Size = UDim2.fromOffset(296, 408)
-	main.Position = UDim2.new(0, 100, 0.5, -204)
+	main.Size = UDim2.fromOffset(296, 488)
+	main.Position = UDim2.new(0, 100, 0.5, -244)
 	main.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
 	main.BorderSizePixel = 0
 	main.Visible = true
@@ -477,7 +513,176 @@ do
 	ui.autoSpeedBtn = makeBtn("AutoSpeedBtn", "⚡ เร่งสปีดสู้สูงสุด: เปิด", 234, Color3.fromRGB(122, 66, 178))
 	ui.cashOutBtn = makeBtn("CashOutBtn", "💰 เดินเก็บเงินออก (Pad) รอบนี้", 274, Color3.fromRGB(168, 112, 34))
 	ui.autoIv2xBtn = makeBtn("AutoIv2xBtn", "❤️ Auto กด x2 IV: เปิด", 314, Color3.fromRGB(186, 56, 108))
-	ui.antiAfkBtn = makeBtn("AntiAfkBtn", "🔋 Anti AFK: เปิด", 354, Color3.fromRGB(52, 118, 92))
+	ui.autoBuyCrateBtn = makeBtn("AutoBuyCrateBtn", "🛒 Auto ซื้อกล่อง: เปิด (0)", 354, Color3.fromRGB(48, 138, 132))
+	ui.crateFilterBtn = makeBtn("CrateFilterBtn", "📦 เลือกกล่องที่จะซื้อ: ยังไม่ได้เลือก", 394, Color3.fromRGB(78, 92, 138))
+	ui.antiAfkBtn = makeBtn("AntiAfkBtn", "🔋 Anti AFK: เปิด", 434, Color3.fromRGB(52, 118, 92))
+
+	-- แผงเลือกกล่องสำหรับ Auto Buy
+	local crateFrame = Instance.new("Frame")
+	crateFrame.Name = "CrateFrame"
+	crateFrame.Size = UDim2.fromOffset(256, 368)
+	crateFrame.Position = UDim2.new(0, 404, 0.5, -184)
+	crateFrame.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
+	crateFrame.BorderSizePixel = 0
+	crateFrame.Visible = state.showCratePanel == true
+	crateFrame.Parent = sg
+	ui.crateFrame = crateFrame
+
+	local cfc = Instance.new("UICorner")
+	cfc.CornerRadius = UDim.new(0, 10)
+	cfc.Parent = crateFrame
+	local cfs = Instance.new("UIStroke")
+	cfs.Color = Color3.fromRGB(68, 78, 102)
+	cfs.Thickness = 1.2
+	cfs.Parent = crateFrame
+
+	local crateTopBar = Instance.new("Frame")
+	crateTopBar.Name = "CrateTopBar"
+	crateTopBar.Size = UDim2.new(1, 0, 0, 28)
+	crateTopBar.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+	crateTopBar.BorderSizePixel = 0
+	crateTopBar.Parent = crateFrame
+	local ctc = Instance.new("UICorner")
+	ctc.CornerRadius = UDim.new(0, 10)
+	ctc.Parent = crateTopBar
+	ui.crateTopBar = crateTopBar
+
+	local crateTitle = Instance.new("TextLabel")
+	crateTitle.Size = UDim2.new(1, -38, 1, 0)
+	crateTitle.Position = UDim2.fromOffset(10, 0)
+	crateTitle.BackgroundTransparency = 1
+	crateTitle.Text = "📦 เลือกกล่องที่จะ Auto ซื้อ"
+	crateTitle.TextColor3 = Color3.fromRGB(220, 235, 255)
+	crateTitle.Font = Enum.Font.GothamBold
+	crateTitle.TextSize = 11
+	crateTitle.TextXAlignment = Enum.TextXAlignment.Left
+	crateTitle.Parent = crateTopBar
+
+	local crateCloseBtn = Instance.new("TextButton")
+	crateCloseBtn.Size = UDim2.fromOffset(22, 20)
+	crateCloseBtn.Position = UDim2.new(1, -26, 0, 4)
+	crateCloseBtn.BackgroundColor3 = Color3.fromRGB(52, 60, 82)
+	crateCloseBtn.Text = "✕"
+	crateCloseBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
+	crateCloseBtn.Font = Enum.Font.GothamBold
+	crateCloseBtn.TextSize = 10
+	crateCloseBtn.BorderSizePixel = 0
+	crateCloseBtn.Parent = crateTopBar
+	local crcc = Instance.new("UICorner")
+	crcc.CornerRadius = UDim.new(0, 5)
+	crcc.Parent = crateCloseBtn
+	ui.crateCloseBtn = crateCloseBtn
+
+	local crateSelectAllBtn = Instance.new("TextButton")
+	crateSelectAllBtn.Size = UDim2.new(0.5, -13, 0, 24)
+	crateSelectAllBtn.Position = UDim2.fromOffset(8, 34)
+	crateSelectAllBtn.BackgroundColor3 = Color3.fromRGB(46, 128, 82)
+	crateSelectAllBtn.Text = "✅ เลือกทั้งหมด"
+	crateSelectAllBtn.TextColor3 = Color3.fromRGB(245, 248, 255)
+	crateSelectAllBtn.Font = Enum.Font.GothamBold
+	crateSelectAllBtn.TextSize = 10
+	crateSelectAllBtn.BorderSizePixel = 0
+	crateSelectAllBtn.Parent = crateFrame
+	local csac = Instance.new("UICorner")
+	csac.CornerRadius = UDim.new(0, 5)
+	csac.Parent = crateSelectAllBtn
+	ui.crateSelectAllBtn = crateSelectAllBtn
+
+	local crateClearAllBtn = Instance.new("TextButton")
+	crateClearAllBtn.Size = UDim2.new(0.5, -13, 0, 24)
+	crateClearAllBtn.Position = UDim2.new(0.5, 5, 0, 34)
+	crateClearAllBtn.BackgroundColor3 = Color3.fromRGB(132, 68, 72)
+	crateClearAllBtn.Text = "⬜ ล้างทั้งหมด"
+	crateClearAllBtn.TextColor3 = Color3.fromRGB(245, 248, 255)
+	crateClearAllBtn.Font = Enum.Font.GothamBold
+	crateClearAllBtn.TextSize = 10
+	crateClearAllBtn.BorderSizePixel = 0
+	crateClearAllBtn.Parent = crateFrame
+	local ccac = Instance.new("UICorner")
+	ccac.CornerRadius = UDim.new(0, 5)
+	ccac.Parent = crateClearAllBtn
+	ui.crateClearAllBtn = crateClearAllBtn
+
+	local crateScroll = Instance.new("ScrollingFrame")
+	crateScroll.Name = "CrateScroll"
+	crateScroll.Size = UDim2.new(1, -14, 1, -70)
+	crateScroll.Position = UDim2.fromOffset(7, 64)
+	crateScroll.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+	crateScroll.BorderSizePixel = 0
+	crateScroll.ScrollBarThickness = 5
+	crateScroll.ScrollBarImageColor3 = Color3.fromRGB(95, 115, 155)
+	crateScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	crateScroll.CanvasSize = UDim2.fromOffset(0, 0)
+	crateScroll.Parent = crateFrame
+	local csc = Instance.new("UICorner")
+	csc.CornerRadius = UDim.new(0, 7)
+	csc.Parent = crateScroll
+
+	local crateListLayout = Instance.new("UIListLayout")
+	crateListLayout.Padding = UDim.new(0, 4)
+	crateListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	crateListLayout.Parent = crateScroll
+	local cratePad = Instance.new("UIPadding")
+	cratePad.PaddingTop = UDim.new(0, 4)
+	cratePad.PaddingBottom = UDim.new(0, 4)
+	cratePad.PaddingLeft = UDim.new(0, 4)
+	cratePad.PaddingRight = UDim.new(0, 6)
+	cratePad.Parent = crateScroll
+
+	ui.crateCheckBtns = {}
+	for idx, cInfo in ipairs(CRATE_LIST) do
+		local cb = Instance.new("TextButton")
+		cb.Name = "CrateCheck_" .. cInfo.id
+		cb.LayoutOrder = idx
+		cb.Size = UDim2.new(1, 0, 0, 26)
+		cb.BackgroundColor3 = Color3.fromRGB(30, 35, 48)
+		cb.Text = string.format("⬜ %s ($%s)", cInfo.name, formatMoney(cInfo.price))
+		cb.TextColor3 = Color3.fromRGB(220, 228, 245)
+		cb.Font = Enum.Font.GothamBold
+		cb.TextSize = 10
+		cb.TextXAlignment = Enum.TextXAlignment.Left
+		cb.BorderSizePixel = 0
+		cb.Parent = crateScroll
+		local cbc = Instance.new("UICorner")
+		cbc.CornerRadius = UDim.new(0, 5)
+		cbc.Parent = cb
+		local cbPad = Instance.new("UIPadding")
+		cbPad.PaddingLeft = UDim.new(0, 8)
+		cbPad.Parent = cb
+		ui.crateCheckBtns[cInfo.id] = cb
+	end
+end
+
+local function getCrateStockMap()
+	local stocks = {}
+	local list = Shop and Shop.window and Shop.window.body and Shop.window.body:FindFirstChild("List")
+	if not list then return stocks end
+	for _, cInfo in ipairs(CRATE_LIST) do
+		local row = list:FindFirstChild("Crate_" .. cInfo.id)
+		local st = row and row:FindFirstChild("Stock")
+		if st and type(st.Text) == "string" then
+			stocks[cInfo.id] = tonumber(st.Text:match("X(%d+)")) or 0
+		end
+	end
+	return stocks
+end
+
+local function getSelectedCrateSummary()
+	local picked = {}
+	for _, cInfo in ipairs(CRATE_LIST) do
+		if state.selectedCrates[cInfo.id] then
+			local shortName = cInfo.name:gsub(" Crate$", "")
+			table.insert(picked, shortName)
+		end
+	end
+	if #picked == 0 then
+		return "ยังไม่ได้เลือก"
+	elseif #picked == #CRATE_LIST then
+		return "ทุกกล่อง"
+	elseif #picked <= 2 then
+		return table.concat(picked, ", ")
+	end
+	return string.format("เลือก %d กล่อง", #picked)
 end
 
 local function refreshUi()
@@ -539,6 +744,35 @@ local function refreshUi()
 		ui.autoIv2xBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
 	end
 
+	if state.autoBuyCrates then
+		ui.autoBuyCrateBtn.Text = string.format("🛒 Auto ซื้อกล่อง: เปิด (%d)", state.cratesBoughtCount)
+		ui.autoBuyCrateBtn.BackgroundColor3 = Color3.fromRGB(48, 138, 132)
+	else
+		ui.autoBuyCrateBtn.Text = string.format("🛒 Auto ซื้อกล่อง: ปิด (%d)", state.cratesBoughtCount)
+		ui.autoBuyCrateBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	ui.crateFilterBtn.Text = string.format("📦 เลือกกล่อง: %s%s", getSelectedCrateSummary(), state.showCratePanel and " [เปิด]" or "")
+	ui.crateFilterBtn.BackgroundColor3 = state.showCratePanel
+		and Color3.fromRGB(82, 114, 178)
+		or Color3.fromRGB(78, 92, 138)
+	ui.crateFrame.Visible = (ui.main.Visible == true) and (state.showCratePanel == true)
+
+	if ui.crateFrame.Visible then
+		local stocks = getCrateStockMap()
+		for _, cInfo in ipairs(CRATE_LIST) do
+			local cb = ui.crateCheckBtns[cInfo.id]
+			if cb then
+				local on = state.selectedCrates[cInfo.id] == true
+				local stk = stocks[cInfo.id]
+				local stkStr = (stk ~= nil) and string.format(" [X%d]", stk) or ""
+				cb.Text = string.format("%s %s ($%s)%s", on and "✅" or "⬜", cInfo.name, formatMoney(cInfo.price), stkStr)
+				cb.BackgroundColor3 = on and Color3.fromRGB(36, 78, 66) or Color3.fromRGB(30, 35, 48)
+				cb.TextColor3 = on and Color3.fromRGB(235, 250, 245) or Color3.fromRGB(165, 178, 200)
+			end
+		end
+	end
+
 	if forceCashOutRequested then
 		ui.cashOutBtn.Text = "💰 กำลังพาไปเหยียบ Pad เก็บเงิน..."
 		ui.cashOutBtn.BackgroundColor3 = Color3.fromRGB(48, 148, 88)
@@ -558,7 +792,7 @@ local function refreshUi()
 		ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
 	end
 
-	ui.floatStroke.Color = (state.autoTower or state.autoIv2x)
+	ui.floatStroke.Color = (state.autoTower or state.autoIv2x or state.autoBuyCrates)
 		and Color3.fromRGB(85, 240, 150)
 		or Color3.fromRGB(120, 140, 175)
 end
@@ -571,6 +805,7 @@ local function saveConfig()
 	pcall(function()
 		local mPos = ui.main.Position
 		local fPos = ui.floatBtn.Position
+		local cPos = ui.crateFrame.Position
 		writefile(CONFIG_FILE, HttpService:JSONEncode({
 			autoTower = state.autoTower,
 			floorMode = state.floorMode,
@@ -579,9 +814,13 @@ local function saveConfig()
 			useElevator = state.useElevator,
 			autoSpeed = state.autoSpeed,
 			autoIv2x = state.autoIv2x,
+			autoBuyCrates = state.autoBuyCrates,
+			showCratePanel = state.showCratePanel,
+			selectedCrates = state.selectedCrates,
 			antiAfk = state.antiAfk,
 			mainPos = { mPos.X.Scale, mPos.X.Offset, mPos.Y.Scale, mPos.Y.Offset },
 			floatPos = { fPos.X.Scale, fPos.X.Offset, fPos.Y.Scale, fPos.Y.Offset },
+			cratePos = { cPos.X.Scale, cPos.X.Offset, cPos.Y.Scale, cPos.Y.Offset },
 		}))
 	end)
 end
@@ -596,8 +835,10 @@ local function isGuiOnScreen(obj)
 end
 
 local function loadConfig()
-	if not isfile or not readfile or not isfile(CONFIG_FILE) then return end
-	local ok, raw = pcall(readfile, CONFIG_FILE)
+	if not isfile or not readfile then return end
+	local path = isfile(CONFIG_FILE) and CONFIG_FILE or (isfile(LEGACY_CONFIG_FILE) and LEGACY_CONFIG_FILE or nil)
+	if not path then return end
+	local ok, raw = pcall(readfile, path)
 	if not ok or not raw then return end
 	local okDec, cfg = pcall(function() return HttpService:JSONDecode(raw) end)
 	if not okDec or type(cfg) ~= "table" then return end
@@ -613,17 +854,32 @@ local function loadConfig()
 	if type(cfg.useElevator) == "boolean" then state.useElevator = cfg.useElevator end
 	if type(cfg.autoSpeed) == "boolean" then state.autoSpeed = cfg.autoSpeed end
 	if type(cfg.autoIv2x) == "boolean" then state.autoIv2x = cfg.autoIv2x end
+	if type(cfg.autoBuyCrates) == "boolean" then state.autoBuyCrates = cfg.autoBuyCrates end
+	if type(cfg.showCratePanel) == "boolean" then state.showCratePanel = cfg.showCratePanel end
+	if type(cfg.selectedCrates) == "table" then
+		for _, cInfo in ipairs(CRATE_LIST) do
+			if type(cfg.selectedCrates[cInfo.id]) == "boolean" then
+				state.selectedCrates[cInfo.id] = cfg.selectedCrates[cInfo.id]
+			end
+		end
+	end
 	if type(cfg.antiAfk) == "boolean" then state.antiAfk = cfg.antiAfk end
 	if type(cfg.mainPos) == "table" and #cfg.mainPos == 4 then
 		ui.main.Position = UDim2.new(cfg.mainPos[1], cfg.mainPos[2], cfg.mainPos[3], cfg.mainPos[4])
 		if not isGuiOnScreen(ui.main) then
-			ui.main.Position = UDim2.new(0, 100, 0.5, -204)
+			ui.main.Position = UDim2.new(0, 100, 0.5, -244)
 		end
 	end
 	if type(cfg.floatPos) == "table" and #cfg.floatPos == 4 then
 		ui.floatBtn.Position = UDim2.new(cfg.floatPos[1], cfg.floatPos[2], cfg.floatPos[3], cfg.floatPos[4])
 		if not isGuiOnScreen(ui.floatBtn) then
 			ui.floatBtn.Position = UDim2.new(0, 14, 0.5, -17)
+		end
+	end
+	if type(cfg.cratePos) == "table" and #cfg.cratePos == 4 then
+		ui.crateFrame.Position = UDim2.new(cfg.cratePos[1], cfg.cratePos[2], cfg.cratePos[3], cfg.cratePos[4])
+		if not isGuiOnScreen(ui.crateFrame) then
+			ui.crateFrame.Position = UDim2.new(0, 404, 0.5, -184)
 		end
 	end
 	suppressSave = false
@@ -728,6 +984,55 @@ ui.autoIv2xBtn.MouseButton1Click:Connect(function()
 	saveConfig()
 end)
 
+ui.autoBuyCrateBtn.MouseButton1Click:Connect(function()
+	state.autoBuyCrates = not state.autoBuyCrates
+	state.lastStatus = state.autoBuyCrates and "เปิด Auto ซื้อกล่องแล้ว" or "ปิด Auto ซื้อกล่องแล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+ui.crateFilterBtn.MouseButton1Click:Connect(function()
+	state.showCratePanel = not state.showCratePanel
+	refreshUi()
+	saveConfig()
+end)
+
+ui.crateCloseBtn.MouseButton1Click:Connect(function()
+	state.showCratePanel = false
+	refreshUi()
+	saveConfig()
+end)
+
+ui.crateSelectAllBtn.MouseButton1Click:Connect(function()
+	for _, cInfo in ipairs(CRATE_LIST) do
+		state.selectedCrates[cInfo.id] = true
+	end
+	state.lastStatus = "เลือกซื้อทุกกล่องแล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+ui.crateClearAllBtn.MouseButton1Click:Connect(function()
+	for _, cInfo in ipairs(CRATE_LIST) do
+		state.selectedCrates[cInfo.id] = false
+	end
+	state.lastStatus = "ล้างการเลือกกล่องทั้งหมดแล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+for _, cInfo in ipairs(CRATE_LIST) do
+	local cb = ui.crateCheckBtns[cInfo.id]
+	if cb then
+		cb.MouseButton1Click:Connect(function()
+			state.selectedCrates[cInfo.id] = not state.selectedCrates[cInfo.id]
+			state.lastStatus = string.format("%s %s", state.selectedCrates[cInfo.id] and "เลือก" or "ยกเลิก", cInfo.name)
+			refreshUi()
+			saveConfig()
+		end)
+	end
+end
+
 ui.antiAfkBtn.MouseButton1Click:Connect(function()
 	state.antiAfk = not state.antiAfk
 	if state.antiAfk then pulseAntiAfk() end
@@ -743,6 +1048,7 @@ end
 
 ui.minBtn.MouseButton1Click:Connect(function()
 	ui.main.Visible = false
+	refreshUi()
 end)
 
 ui.closeBtn.MouseButton1Click:Connect(function()
@@ -759,16 +1065,6 @@ local function enableDrag(handle, target, onClick)
 			moved = false
 			dragStart = input.Position
 			startPos = target.Position
-			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					if moved then
-						saveConfig()
-					elseif onClick then
-						onClick()
-					end
-				end
-			end)
 		end
 	end))
 	table.insert(connections, handle.InputChanged:Connect(function(input)
@@ -786,9 +1082,20 @@ local function enableDrag(handle, target, onClick)
 			)
 		end
 	end))
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if moved then
+				saveConfig()
+			elseif onClick then
+				onClick()
+			end
+		end
+	end))
 end
 
 enableDrag(ui.topBar, ui.main)
+enableDrag(ui.crateTopBar, ui.crateFrame)
 enableDrag(ui.floatBtn, ui.floatBtn, toggleMain)
 
 -- ==========================================
@@ -917,6 +1224,22 @@ task.spawn(function()
 
 			if state.autoIv2x then
 				scanIvPopLayer()
+			end
+
+			if state.autoBuyCrates and (os.clock() - lastCrateBuyAt) >= 0.38 then
+				local stocks = getCrateStockMap()
+				local cashNow = tonumber(player:GetAttribute("Cash")) or 0
+				-- ซื้อกล่องระดับสูงสุดที่เลือกไว้ก่อน
+				for idx = #CRATE_LIST, 1, -1 do
+					local cInfo = CRATE_LIST[idx]
+					if state.selectedCrates[cInfo.id] and (stocks[cInfo.id] or 0) >= 1 and cashNow >= cInfo.price then
+						lastCrateBuyAt = os.clock()
+						Act:FireServer("buy", cInfo.id)
+						state.cratesBoughtCount += 1
+						state.lastStatus = string.format("🛒 ซื้อ %s (-$%s)", cInfo.name, formatMoney(cInfo.price))
+						break
+					end
+				end
 			end
 
 			local floor = tonumber(player:GetAttribute("Floor")) or 1
