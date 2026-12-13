@@ -1,0 +1,1160 @@
+-- ========================================================
+-- 🗼 [UPD 8] Build a Ball — Auto Tower (วนฟาร์มเฉพาะด่านที่ไหว)
+-- ========================================================
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local PathfindingService = game:GetService("PathfindingService")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+
+local okVU, VirtualUser = pcall(function() return game:GetService("VirtualUser") end)
+if not okVU then VirtualUser = nil end
+local okVIM, VirtualInputManager = pcall(function() return game:GetService("VirtualInputManager") end)
+if not okVIM then VirtualInputManager = nil end
+
+local player = Players.LocalPlayer
+local CONFIG_FILE = "build_a_ball_tower_config.json"
+
+if _G.__BuildABallTowerCleanup then
+	pcall(_G.__BuildABallTowerCleanup)
+	_G.__BuildABallTowerCleanup = nil
+end
+
+_G.__BuildABallTowerLastError = nil
+_G.__BuildABallTowerBootStage = "start"
+
+local okBoot, errBoot = xpcall(function()
+
+local function restoreCapability()
+	if setthreadidentity then
+		pcall(setthreadidentity, 8)
+	end
+end
+
+-- ==========================================
+-- โมดูล & รีโมทของเกม
+-- ==========================================
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local Act = Remotes:WaitForChild("Act")
+
+local Config = require(Shared:WaitForChild("Config"))
+local Format = require(Shared:WaitForChild("Format"))
+
+local ClientFolder = player:WaitForChild("PlayerScripts"):WaitForChild("Client")
+local Fight = require(ClientFolder:WaitForChild("Fight"))
+local FightHud = require(ClientFolder:WaitForChild("FightHud"))
+local Tower = require(ClientFolder:WaitForChild("Tower"))
+local Ui = require(ClientFolder:WaitForChild("Ui"))
+
+restoreCapability()
+
+local LAST_FLOOR = tonumber(Config and Config.LAST_FLOOR) or 60
+
+-- ==========================================
+-- State & Config
+-- ==========================================
+local state = _G.__BuildABallTowerState or {}
+if state.autoTower == nil then state.autoTower = true end
+if state.floorMode ~= "manual" and state.floorMode ~= "auto" then state.floorMode = "auto" end
+if type(state.manualMaxFloor) ~= "number" or state.manualMaxFloor < 1 then
+	local bestAttr = tonumber(player:GetAttribute("Best")) or 0
+	state.manualMaxFloor = math.clamp(bestAttr > 0 and bestAttr or 1, 1, LAST_FLOOR)
+end
+if state.learnedSafeMax ~= nil then
+	state.learnedSafeMax = math.clamp(math.floor(tonumber(state.learnedSafeMax) or 1), 1, LAST_FLOOR)
+end
+if state.useElevator == nil then state.useElevator = true end
+if state.autoSpeed == nil then state.autoSpeed = true end
+if state.autoIv2x == nil then state.autoIv2x = true end
+if state.antiAfk == nil then state.antiAfk = true end
+if state.winCount == nil then state.winCount = 0 end
+if state.lossCount == nil then state.lossCount = 0 end
+if state.cashOutCount == nil then state.cashOutCount = 0 end
+if state.ivPopCount == nil then state.ivPopCount = 0 end
+if state.lastStatus == nil then state.lastStatus = "พร้อมทำงาน" end
+_G.__BuildABallTowerState = state
+
+local running = true
+local suppressSave = false
+local connections = {}
+local activeMoveTarget = nil
+local moveWaypoints = nil
+local moveWaypointIdx = 1
+local lastPathGoal = nil
+local lastPathComputeAt = 0
+local wasMovingAuto = false
+local lastMoveCheckPos = nil
+local stuckTimer = 0
+local forceCashOutRequested = false
+local lastPromptFireAt = 0
+local lastAimGoAt = 0
+local lastPopupCloseAt = 0
+local lastHandledPopupKey = nil
+local lastTouchPadAt = 0
+local lastSpeedSetAt = 0
+local lastAfkPing = 0
+local currentFightingFloor = nil
+local clickedIvPopBtns = setmetatable({}, { __mode = "k" })
+
+local function reportErr(err)
+	_G.__BuildABallTowerLastError = tostring(err)
+	state.lastStatus = "Error: " .. tostring(err)
+end
+
+local function getEffectiveMaxFloor()
+	if state.floorMode == "manual" then
+		return math.clamp(math.floor(state.manualMaxFloor or 1), 1, LAST_FLOOR)
+	end
+	return state.learnedSafeMax
+end
+
+local function formatMoney(n)
+	local okF, str = pcall(function()
+		return Format and Format.short and Format.short(n)
+	end)
+	restoreCapability()
+	if okF and str then
+		return tostring(str)
+	end
+	return tostring(math.floor(tonumber(n) or 0))
+end
+
+local function getCurrentPotCash()
+	local floor = tonumber(player:GetAttribute("Floor")) or 1
+	local start = tonumber(player:GetAttribute("Start")) or 1
+	if start >= floor then
+		return 0
+	end
+	local okC, val = pcall(function()
+		return Config and Config.floorCash and Config.floorCash(floor - 1)
+	end)
+	restoreCapability()
+	return (okC and tonumber(val)) or 0
+end
+
+local function pulseAntiAfk()
+	lastAfkPing = os.clock()
+	if VirtualUser then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+		end)
+	end
+end
+
+-- ==========================================
+-- Movement (Walk + Pathfinding, zero teleport)
+-- ==========================================
+local function stopAutoMove()
+	activeMoveTarget = nil
+	moveWaypoints = nil
+	moveWaypointIdx = 1
+	lastPathGoal = nil
+	stuckTimer = 0
+	lastMoveCheckPos = nil
+	if wasMovingAuto then
+		wasMovingAuto = false
+		local ch = player.Character
+		local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum:Move(Vector3.zero, false)
+		end
+	end
+end
+
+local function setMoveGoal(hrp, goalPos, usePath)
+	activeMoveTarget = goalPos
+	if not usePath or not hrp then
+		moveWaypoints = nil
+		moveWaypointIdx = 1
+		lastPathGoal = nil
+		return
+	end
+
+	local flatDist = Vector3.new(goalPos.X - hrp.Position.X, 0, goalPos.Z - hrp.Position.Z).Magnitude
+	if flatDist <= 42 then
+		moveWaypoints = nil
+		moveWaypointIdx = 1
+		lastPathGoal = nil
+		return
+	end
+
+	local now = os.clock()
+	if moveWaypoints and lastPathGoal and (lastPathGoal - goalPos).Magnitude < 6 and (now - lastPathComputeAt) < 2.2 then
+		return
+	end
+
+	lastPathGoal = goalPos
+	lastPathComputeAt = now
+	local path = PathfindingService:CreatePath({
+		AgentRadius = 2.2,
+		AgentHeight = 5,
+		AgentCanJump = true,
+	})
+	local okPath = pcall(function()
+		path:ComputeAsync(hrp.Position, goalPos)
+	end)
+	if okPath and path.Status == Enum.PathStatus.Success then
+		local wps = path:GetWaypoints()
+		if #wps >= 2 then
+			moveWaypoints = wps
+			moveWaypointIdx = 2
+			return
+		end
+	end
+	moveWaypoints = nil
+	moveWaypointIdx = 1
+end
+
+local function triggerTouch(hrp, part)
+	if not firetouchinterest or not hrp or not part then return end
+	if (os.clock() - lastTouchPadAt) < 0.45 then return end
+	lastTouchPadAt = os.clock()
+	pcall(function()
+		firetouchinterest(hrp, part, 0)
+		task.defer(function()
+			if hrp.Parent and part.Parent then
+				pcall(firetouchinterest, hrp, part, 1)
+			end
+		end)
+	end)
+end
+
+local function clickButtonObject(btn)
+	if not btn then return false end
+	local target = btn:IsA("GuiButton") and btn or btn:FindFirstChildWhichIsA("GuiButton", true)
+	if not target then return false end
+	if firesignal and target.Activated then
+		local okSig = pcall(firesignal, target.Activated)
+		if okSig then return true end
+	end
+	if getconnections and target.Activated then
+		local okConns, conns = pcall(getconnections, target.Activated)
+		if okConns and type(conns) == "table" and #conns > 0 then
+			for _, conn in ipairs(conns) do
+				pcall(function() conn:Fire() end)
+			end
+			return true
+		end
+	end
+	return false
+end
+
+local function isFightBusy()
+	local okA, act = pcall(function()
+		return Fight and Fight.active and Fight.active()
+	end)
+	restoreCapability()
+	if okA and act == true then
+		return true
+	end
+	if player:GetAttribute("Where") == "arena" then
+		return true
+	end
+	if FightHud and FightHud.panel and FightHud.panel.Visible then
+		return true
+	end
+	return false
+end
+
+local function isTowerLanded()
+	local okL, landed = pcall(function()
+		return Tower and Tower.landed and Tower.landed()
+	end)
+	restoreCapability()
+	return okL and landed == true
+end
+
+-- ==========================================
+-- UI Construction
+-- ==========================================
+local ui = {}
+do
+	restoreCapability()
+	local old = CoreGui:FindFirstChild("BuildABallTowerGui")
+	if old then old:Destroy() end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "BuildABallTowerGui"
+	sg.ResetOnSpawn = false
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.DisplayOrder = 50
+	sg.Parent = CoreGui
+	ui.sg = sg
+
+	local floatBtn = Instance.new("TextButton")
+	floatBtn.Name = "FloatToggle"
+	floatBtn.Size = UDim2.fromOffset(78, 34)
+	floatBtn.Position = UDim2.new(0, 14, 0.5, -17)
+	floatBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
+	floatBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
+	floatBtn.Font = Enum.Font.GothamBold
+	floatBtn.TextSize = 12
+	floatBtn.Text = "🗼 Tower"
+	floatBtn.AutoButtonColor = true
+	floatBtn.Parent = sg
+	ui.floatBtn = floatBtn
+
+	local fc = Instance.new("UICorner")
+	fc.CornerRadius = UDim.new(0, 8)
+	fc.Parent = floatBtn
+	local fs = Instance.new("UIStroke")
+	fs.Color = Color3.fromRGB(85, 240, 150)
+	fs.Thickness = 1.5
+	fs.Parent = floatBtn
+	ui.floatStroke = fs
+
+	local main = Instance.new("Frame")
+	main.Name = "MainFrame"
+	main.Size = UDim2.fromOffset(296, 408)
+	main.Position = UDim2.new(0, 100, 0.5, -204)
+	main.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
+	main.BorderSizePixel = 0
+	main.Visible = true
+	main.Parent = sg
+	ui.main = main
+
+	local mc = Instance.new("UICorner")
+	mc.CornerRadius = UDim.new(0, 10)
+	mc.Parent = main
+	local ms = Instance.new("UIStroke")
+	ms.Color = Color3.fromRGB(68, 78, 102)
+	ms.Thickness = 1.2
+	ms.Parent = main
+
+	local topBar = Instance.new("Frame")
+	topBar.Name = "TopBar"
+	topBar.Size = UDim2.new(1, 0, 0, 30)
+	topBar.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+	topBar.BorderSizePixel = 0
+	topBar.Parent = main
+	ui.topBar = topBar
+
+	local tc = Instance.new("UICorner")
+	tc.CornerRadius = UDim.new(0, 10)
+	tc.Parent = topBar
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -64, 1, 0)
+	titleLbl.Position = UDim2.fromOffset(10, 0)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = "🗼 Auto Tower — Build a Ball"
+	titleLbl.TextColor3 = Color3.fromRGB(235, 242, 255)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = topBar
+
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.fromOffset(24, 22)
+	minBtn.Position = UDim2.new(1, -54, 0, 4)
+	minBtn.BackgroundColor3 = Color3.fromRGB(52, 60, 82)
+	minBtn.Text = "—"
+	minBtn.TextColor3 = Color3.fromRGB(235, 242, 255)
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 12
+	minBtn.BorderSizePixel = 0
+	minBtn.Parent = topBar
+	local minC = Instance.new("UICorner")
+	minC.CornerRadius = UDim.new(0, 5)
+	minC.Parent = minBtn
+	ui.minBtn = minBtn
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(24, 22)
+	closeBtn.Position = UDim2.new(1, -28, 0, 4)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(145, 48, 56)
+	closeBtn.Text = "✕"
+	closeBtn.TextColor3 = Color3.fromRGB(255, 240, 240)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 11
+	closeBtn.BorderSizePixel = 0
+	closeBtn.Parent = topBar
+	local cc = Instance.new("UICorner")
+	cc.CornerRadius = UDim.new(0, 5)
+	cc.Parent = closeBtn
+	ui.closeBtn = closeBtn
+
+	local infoLbl = Instance.new("TextLabel")
+	infoLbl.Name = "InfoLbl"
+	infoLbl.Size = UDim2.new(1, -20, 0, 18)
+	infoLbl.Position = UDim2.fromOffset(10, 36)
+	infoLbl.BackgroundTransparency = 1
+	infoLbl.Text = "ชั้น: 1 | ชนะ: 0 แพ้: 0"
+	infoLbl.TextColor3 = Color3.fromRGB(165, 210, 255)
+	infoLbl.Font = Enum.Font.GothamSemibold
+	infoLbl.TextSize = 11
+	infoLbl.TextXAlignment = Enum.TextXAlignment.Left
+	infoLbl.Parent = main
+	ui.infoLbl = infoLbl
+
+	local statusLbl = Instance.new("TextLabel")
+	statusLbl.Name = "StatusLbl"
+	statusLbl.Size = UDim2.new(1, -20, 0, 22)
+	statusLbl.Position = UDim2.fromOffset(10, 54)
+	statusLbl.BackgroundTransparency = 1
+	statusLbl.Text = "สถานะ: พร้อมทำงาน"
+	statusLbl.TextColor3 = Color3.fromRGB(150, 240, 185)
+	statusLbl.Font = Enum.Font.Gotham
+	statusLbl.TextSize = 11
+	statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+	statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	statusLbl.Parent = main
+	ui.statusLbl = statusLbl
+
+	local function makeBtn(name, text, y, color)
+		local b = Instance.new("TextButton")
+		b.Name = name
+		b.Size = UDim2.new(1, -20, 0, 32)
+		b.Position = UDim2.fromOffset(10, y)
+		b.BackgroundColor3 = color
+		b.Text = text
+		b.TextColor3 = Color3.fromRGB(245, 248, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.BorderSizePixel = 0
+		b.Parent = main
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 6)
+		c.Parent = b
+		return b
+	end
+
+	ui.autoTowerBtn = makeBtn("AutoTowerBtn", "🗼 Auto Tower (วนด่านที่ไหว): เปิด", 82, Color3.fromRGB(46, 138, 86))
+
+	-- แถวควบคุมเพดานด่านสูงสุด
+	local floorBox = Instance.new("Frame")
+	floorBox.Name = "FloorBox"
+	floorBox.Size = UDim2.new(1, -20, 0, 62)
+	floorBox.Position = UDim2.fromOffset(10, 122)
+	floorBox.BackgroundColor3 = Color3.fromRGB(26, 31, 45)
+	floorBox.BorderSizePixel = 0
+	floorBox.Parent = main
+	local fbc = Instance.new("UICorner")
+	fbc.CornerRadius = UDim.new(0, 6)
+	fbc.Parent = floorBox
+
+	local floorLbl = Instance.new("TextLabel")
+	floorLbl.Name = "FloorTargetLbl"
+	floorLbl.Size = UDim2.new(1, -12, 0, 22)
+	floorLbl.Position = UDim2.fromOffset(6, 4)
+	floorLbl.BackgroundTransparency = 1
+	floorLbl.Text = "🎯 เพดานด่านที่ไหว: Auto (กำลังเช็ค...)"
+	floorLbl.TextColor3 = Color3.fromRGB(240, 230, 165)
+	floorLbl.Font = Enum.Font.GothamBold
+	floorLbl.TextSize = 11
+	floorLbl.TextXAlignment = Enum.TextXAlignment.Left
+	floorLbl.Parent = floorBox
+	ui.floorLbl = floorLbl
+
+	local function makeSmallBtn(name, text, x, w, color)
+		local b = Instance.new("TextButton")
+		b.Name = name
+		b.Size = UDim2.fromOffset(w, 26)
+		b.Position = UDim2.fromOffset(x, 30)
+		b.BackgroundColor3 = color
+		b.Text = text
+		b.TextColor3 = Color3.fromRGB(245, 248, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 11
+		b.BorderSizePixel = 0
+		b.Parent = floorBox
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = b
+		return b
+	end
+
+	ui.floorMinusBtn = makeSmallBtn("FloorMinusBtn", "➖", 6, 46, Color3.fromRGB(72, 82, 112))
+	ui.floorModeBtn = makeSmallBtn("FloorModeBtn", "โหมด: Auto (รีเซ็ต)", 58, 160, Color3.fromRGB(54, 118, 146))
+	ui.floorPlusBtn = makeSmallBtn("FloorPlusBtn", "➕", 224, 46, Color3.fromRGB(72, 82, 112))
+
+	ui.autoElevatorBtn = makeBtn("AutoElevatorBtn", "🛗 ใช้ลิฟต์อัตโนมัติ: เปิด", 194, Color3.fromRGB(58, 112, 168))
+	ui.autoSpeedBtn = makeBtn("AutoSpeedBtn", "⚡ เร่งสปีดสู้สูงสุด: เปิด", 234, Color3.fromRGB(122, 66, 178))
+	ui.cashOutBtn = makeBtn("CashOutBtn", "💰 เดินเก็บเงินออก (Pad) รอบนี้", 274, Color3.fromRGB(168, 112, 34))
+	ui.autoIv2xBtn = makeBtn("AutoIv2xBtn", "❤️ Auto กด x2 IV: เปิด", 314, Color3.fromRGB(186, 56, 108))
+	ui.antiAfkBtn = makeBtn("AntiAfkBtn", "🔋 Anti AFK: เปิด", 354, Color3.fromRGB(52, 118, 92))
+end
+
+local function refreshUi()
+	restoreCapability()
+	local floor = tonumber(player:GetAttribute("Floor")) or 1
+	local start = tonumber(player:GetAttribute("Start")) or 1
+	local best = tonumber(player:GetAttribute("Best")) or 0
+	local potCash = getCurrentPotCash()
+	local elev = tonumber(player:GetAttribute("Elevator")) or 0
+
+	ui.infoLbl.Text = string.format("ชั้น:%d (สูงสุด:%d) | ถุง:$%s | W:%d L:%d | x2:%d",
+		floor, best, formatMoney(potCash), state.winCount, state.lossCount, state.ivPopCount)
+	ui.statusLbl.Text = "สถานะ: " .. tostring(state.lastStatus)
+
+	if state.autoTower then
+		ui.autoTowerBtn.Text = "🗼 Auto Tower (วนด่านที่ไหว): เปิด"
+		ui.autoTowerBtn.BackgroundColor3 = Color3.fromRGB(46, 138, 86)
+	else
+		ui.autoTowerBtn.Text = "🗼 Auto Tower (วนด่านที่ไหว): ปิด"
+		ui.autoTowerBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	if state.floorMode == "auto" then
+		if state.learnedSafeMax then
+			ui.floorLbl.Text = string.format("🎯 เพดาน: Auto (หยุดเก็บเงินที่ด่าน %d)", state.learnedSafeMax)
+			ui.floorModeBtn.Text = "🔄 Auto (รีเซ็ตเพดาน)"
+		else
+			ui.floorLbl.Text = "🎯 เพดาน: Auto (ดันขึ้นจนกว่าจะแพ้)"
+			ui.floorModeBtn.Text = "โหมด: Auto (สลับกำหนดเอง)"
+		end
+		ui.floorModeBtn.BackgroundColor3 = Color3.fromRGB(54, 118, 146)
+	else
+		ui.floorLbl.Text = string.format("🎯 เพดาน: กำหนดเอง (ฟาร์มถึงด่าน %d)", state.manualMaxFloor)
+		ui.floorModeBtn.Text = "โหมด: กำหนดเอง (สลับ Auto)"
+		ui.floorModeBtn.BackgroundColor3 = Color3.fromRGB(132, 92, 52)
+	end
+
+	if state.useElevator then
+		ui.autoElevatorBtn.Text = string.format("🛗 ใช้ลิฟต์อัตโนมัติ: เปิด%s", elev > 0 and (" (F" .. elev .. ")") or " (ยังไม่ปลด)")
+		ui.autoElevatorBtn.BackgroundColor3 = Color3.fromRGB(58, 112, 168)
+	else
+		ui.autoElevatorBtn.Text = "🛗 ใช้ลิฟต์อัตโนมัติ: ปิด"
+		ui.autoElevatorBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	if state.autoSpeed then
+		ui.autoSpeedBtn.Text = "⚡ เร่งสปีดสู้สูงสุด: เปิด"
+		ui.autoSpeedBtn.BackgroundColor3 = Color3.fromRGB(122, 66, 178)
+	else
+		ui.autoSpeedBtn.Text = "⚡ เร่งสปีดสู้สูงสุด: ปิด"
+		ui.autoSpeedBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	if state.autoIv2x then
+		ui.autoIv2xBtn.Text = string.format("❤️ Auto กด x2 IV: เปิด (%d)", state.ivPopCount)
+		ui.autoIv2xBtn.BackgroundColor3 = Color3.fromRGB(186, 56, 108)
+	else
+		ui.autoIv2xBtn.Text = string.format("❤️ Auto กด x2 IV: ปิด (%d)", state.ivPopCount)
+		ui.autoIv2xBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	if forceCashOutRequested then
+		ui.cashOutBtn.Text = "💰 กำลังพาไปเหยียบ Pad เก็บเงิน..."
+		ui.cashOutBtn.BackgroundColor3 = Color3.fromRGB(48, 148, 88)
+	elseif potCash > 0 then
+		ui.cashOutBtn.Text = string.format("💰 เก็บเงินออก ($%s) ทันที", formatMoney(potCash))
+		ui.cashOutBtn.BackgroundColor3 = Color3.fromRGB(168, 112, 34)
+	else
+		ui.cashOutBtn.Text = "💰 เก็บเงินออก (Pad) รอบนี้"
+		ui.cashOutBtn.BackgroundColor3 = Color3.fromRGB(78, 82, 98)
+	end
+
+	if state.antiAfk then
+		ui.antiAfkBtn.Text = "🔋 Anti AFK: เปิด"
+		ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(52, 118, 92)
+	else
+		ui.antiAfkBtn.Text = "🔋 Anti AFK: ปิด"
+		ui.antiAfkBtn.BackgroundColor3 = Color3.fromRGB(62, 68, 86)
+	end
+
+	ui.floatStroke.Color = (state.autoTower or state.autoIv2x)
+		and Color3.fromRGB(85, 240, 150)
+		or Color3.fromRGB(120, 140, 175)
+end
+
+-- ==========================================
+-- Config Save / Load
+-- ==========================================
+local function saveConfig()
+	if suppressSave or not writefile then return end
+	pcall(function()
+		local mPos = ui.main.Position
+		local fPos = ui.floatBtn.Position
+		writefile(CONFIG_FILE, HttpService:JSONEncode({
+			autoTower = state.autoTower,
+			floorMode = state.floorMode,
+			manualMaxFloor = state.manualMaxFloor,
+			learnedSafeMax = state.learnedSafeMax,
+			useElevator = state.useElevator,
+			autoSpeed = state.autoSpeed,
+			autoIv2x = state.autoIv2x,
+			antiAfk = state.antiAfk,
+			mainPos = { mPos.X.Scale, mPos.X.Offset, mPos.Y.Scale, mPos.Y.Offset },
+			floatPos = { fPos.X.Scale, fPos.X.Offset, fPos.Y.Scale, fPos.Y.Offset },
+		}))
+	end)
+end
+
+local function isGuiOnScreen(obj)
+	if not obj then return false end
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1920, 1080)
+	local pos = obj.AbsolutePosition
+	local sz = obj.AbsoluteSize
+	return pos.X + sz.X > 16 and pos.Y + sz.Y > 16 and pos.X < vp.X - 16 and pos.Y < vp.Y - 16
+end
+
+local function loadConfig()
+	if not isfile or not readfile or not isfile(CONFIG_FILE) then return end
+	local ok, raw = pcall(readfile, CONFIG_FILE)
+	if not ok or not raw then return end
+	local okDec, cfg = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDec or type(cfg) ~= "table" then return end
+	suppressSave = true
+	if type(cfg.autoTower) == "boolean" then state.autoTower = cfg.autoTower end
+	if cfg.floorMode == "auto" or cfg.floorMode == "manual" then state.floorMode = cfg.floorMode end
+	if type(cfg.manualMaxFloor) == "number" then
+		state.manualMaxFloor = math.clamp(math.floor(cfg.manualMaxFloor), 1, LAST_FLOOR)
+	end
+	if type(cfg.learnedSafeMax) == "number" then
+		state.learnedSafeMax = math.clamp(math.floor(cfg.learnedSafeMax), 1, LAST_FLOOR)
+	end
+	if type(cfg.useElevator) == "boolean" then state.useElevator = cfg.useElevator end
+	if type(cfg.autoSpeed) == "boolean" then state.autoSpeed = cfg.autoSpeed end
+	if type(cfg.autoIv2x) == "boolean" then state.autoIv2x = cfg.autoIv2x end
+	if type(cfg.antiAfk) == "boolean" then state.antiAfk = cfg.antiAfk end
+	if type(cfg.mainPos) == "table" and #cfg.mainPos == 4 then
+		ui.main.Position = UDim2.new(cfg.mainPos[1], cfg.mainPos[2], cfg.mainPos[3], cfg.mainPos[4])
+		if not isGuiOnScreen(ui.main) then
+			ui.main.Position = UDim2.new(0, 100, 0.5, -204)
+		end
+	end
+	if type(cfg.floatPos) == "table" and #cfg.floatPos == 4 then
+		ui.floatBtn.Position = UDim2.new(cfg.floatPos[1], cfg.floatPos[2], cfg.floatPos[3], cfg.floatPos[4])
+		if not isGuiOnScreen(ui.floatBtn) then
+			ui.floatBtn.Position = UDim2.new(0, 14, 0.5, -17)
+		end
+	end
+	suppressSave = false
+	saveConfig()
+end
+
+-- ==========================================
+-- Button Handlers & Drag
+-- ==========================================
+restoreCapability()
+
+ui.autoTowerBtn.MouseButton1Click:Connect(function()
+	state.autoTower = not state.autoTower
+	if not state.autoTower then
+		stopAutoMove()
+		state.lastStatus = "ปิด Auto Tower แล้ว"
+	else
+		state.lastStatus = "เปิด Auto Tower แล้ว"
+	end
+	refreshUi()
+	saveConfig()
+end)
+
+ui.floorMinusBtn.MouseButton1Click:Connect(function()
+	if state.floorMode == "auto" then
+		local cur = state.learnedSafeMax or math.max(1, (tonumber(player:GetAttribute("Best")) or 1))
+		state.manualMaxFloor = math.clamp(cur - 1, 1, LAST_FLOOR)
+		state.floorMode = "manual"
+	else
+		state.manualMaxFloor = math.clamp((state.manualMaxFloor or 1) - 1, 1, LAST_FLOOR)
+	end
+	state.lastStatus = string.format("ตั้งเพดานด่านเป็น %d", state.manualMaxFloor)
+	refreshUi()
+	saveConfig()
+end)
+
+ui.floorPlusBtn.MouseButton1Click:Connect(function()
+	if state.floorMode == "auto" then
+		local cur = state.learnedSafeMax or math.max(1, (tonumber(player:GetAttribute("Best")) or 1))
+		state.manualMaxFloor = math.clamp(cur + 1, 1, LAST_FLOOR)
+		state.floorMode = "manual"
+	else
+		state.manualMaxFloor = math.clamp((state.manualMaxFloor or 1) + 1, 1, LAST_FLOOR)
+	end
+	state.lastStatus = string.format("ตั้งเพดานด่านเป็น %d", state.manualMaxFloor)
+	refreshUi()
+	saveConfig()
+end)
+
+ui.floorModeBtn.MouseButton1Click:Connect(function()
+	if state.floorMode == "auto" then
+		if state.learnedSafeMax then
+			state.learnedSafeMax = nil
+			state.lastStatus = "รีเซ็ตเพดาน Auto แล้ว (ดันขึ้นหาด่านที่ไหวใหม่)"
+		else
+			state.floorMode = "manual"
+			state.manualMaxFloor = math.clamp(tonumber(player:GetAttribute("Best")) or 1, 1, LAST_FLOOR)
+			state.lastStatus = string.format("เปลี่ยนเป็นกำหนดเอง (ด่าน %d)", state.manualMaxFloor)
+		end
+	else
+		state.floorMode = "auto"
+		state.learnedSafeMax = nil
+		state.lastStatus = "เปลี่ยนเป็นโหมด Auto (ดันจนแพ้แล้วจำด่านที่ไหว)"
+	end
+	refreshUi()
+	saveConfig()
+end)
+
+ui.autoElevatorBtn.MouseButton1Click:Connect(function()
+	state.useElevator = not state.useElevator
+	state.lastStatus = state.useElevator and "เปิดใช้ลิฟต์อัตโนมัติแล้ว" or "ปิดใช้ลิฟต์แล้ว (เริ่มชั้น 1)"
+	refreshUi()
+	saveConfig()
+end)
+
+ui.autoSpeedBtn.MouseButton1Click:Connect(function()
+	state.autoSpeed = not state.autoSpeed
+	state.lastStatus = state.autoSpeed and "เปิดเร่งสปีดสู้สูงสุดแล้ว" or "ปิดเร่งสปีดสู้แล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+ui.cashOutBtn.MouseButton1Click:Connect(function()
+	local floor = tonumber(player:GetAttribute("Floor")) or 1
+	local start = tonumber(player:GetAttribute("Start")) or 1
+	if start < floor or start > 1 then
+		forceCashOutRequested = true
+		if not state.autoTower then
+			state.autoTower = true
+		end
+		state.lastStatus = "กำลังพาไปเหยียบ Pad เก็บเงินออก..."
+	else
+		state.lastStatus = "ยังไม่มีเงินสะสมในรอบนี้ (ต้องชนะอย่างน้อย 1 ด่านก่อน)"
+	end
+	refreshUi()
+end)
+
+ui.autoIv2xBtn.MouseButton1Click:Connect(function()
+	state.autoIv2x = not state.autoIv2x
+	state.lastStatus = state.autoIv2x and "เปิด Auto กด x2 IV แล้ว" or "ปิด Auto กด x2 IV แล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+ui.antiAfkBtn.MouseButton1Click:Connect(function()
+	state.antiAfk = not state.antiAfk
+	if state.antiAfk then pulseAntiAfk() end
+	state.lastStatus = state.antiAfk and "เปิด Anti AFK แล้ว" or "ปิด Anti AFK แล้ว"
+	refreshUi()
+	saveConfig()
+end)
+
+local function toggleMain()
+	ui.main.Visible = not ui.main.Visible
+	refreshUi()
+end
+
+ui.minBtn.MouseButton1Click:Connect(function()
+	ui.main.Visible = false
+end)
+
+ui.closeBtn.MouseButton1Click:Connect(function()
+	if _G.__BuildABallTowerCleanup then
+		pcall(_G.__BuildABallTowerCleanup)
+	end
+end)
+
+local function enableDrag(handle, target, onClick)
+	local dragging, dragInput, dragStart, startPos, moved
+	table.insert(connections, handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			startPos = target.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					if moved then
+						saveConfig()
+					elseif onClick then
+						onClick()
+					end
+				end
+			end)
+		end
+	end))
+	table.insert(connections, handle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end))
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 5 then moved = true end
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+end
+
+enableDrag(ui.topBar, ui.main)
+enableDrag(ui.floatBtn, ui.floatBtn, toggleMain)
+
+-- ==========================================
+-- Listeners & RenderStep Movement
+-- ==========================================
+table.insert(connections, player.Idled:Connect(function()
+	if running and state.antiAfk then
+		pulseAntiAfk()
+	end
+end))
+
+pcall(function() RunService:UnbindFromRenderStep("BuildABallTowerAutoMove") end)
+RunService:BindToRenderStep("BuildABallTowerAutoMove", Enum.RenderPriority.Input.Value + 10, function(dt)
+	if not running or not state.autoTower or isFightBusy() or not activeMoveTarget then
+		stopAutoMove()
+		return
+	end
+	local ch = player.Character
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 or hum.PlatformStand then
+		stopAutoMove()
+		return
+	end
+	if hum.Sit then
+		hum.Sit = false
+		hum.Jump = true
+		return
+	end
+
+	local steerTarget = activeMoveTarget
+	if moveWaypoints and moveWaypointIdx <= #moveWaypoints then
+		local wp = moveWaypoints[moveWaypointIdx]
+		local wpFlat = Vector3.new(wp.Position.X - hrp.Position.X, 0, wp.Position.Z - hrp.Position.Z)
+		if wpFlat.Magnitude <= 3.5 then
+			moveWaypointIdx += 1
+			if moveWaypointIdx <= #moveWaypoints then
+				wp = moveWaypoints[moveWaypointIdx]
+			else
+				moveWaypoints = nil
+			end
+		end
+		if moveWaypoints and wp then
+			steerTarget = wp.Position
+			if wp.Action == Enum.PathWaypointAction.Jump then
+				hum.Jump = true
+			end
+		end
+	end
+
+	local flat = Vector3.new(steerTarget.X - hrp.Position.X, 0, steerTarget.Z - hrp.Position.Z)
+	if flat.Magnitude > 2.2 then
+		wasMovingAuto = true
+		hum:Move(flat.Unit, false)
+		if lastMoveCheckPos then
+			local movedDist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(lastMoveCheckPos.X, 0, lastMoveCheckPos.Z)).Magnitude
+			if movedDist < 0.08 * (dt * 60) then
+				stuckTimer += dt
+				if stuckTimer >= 0.45 then
+					stuckTimer = 0
+					hum.Jump = true
+				end
+			else
+				stuckTimer = 0
+			end
+		end
+		lastMoveCheckPos = hrp.Position
+	else
+		stopAutoMove()
+	end
+end)
+
+local function handleIvPopChild(child)
+	if not running or not state.autoIv2x then return false end
+	if not child or not child:IsA("TextButton") then return false end
+	if clickedIvPopBtns[child] then return false end
+	-- คลิกเฉพาะปุ่ม 2x ฟรี (IvPop_2_<id>) ห้ามกดปุ่ม Robux (100x/250x/600x/1200x)
+	local idStr = child.Name:match("^IvPop_2_(%d+)$")
+	if not idStr then return false end
+	if child:FindFirstChild("Cost") then return false end
+	if Config and Config.IV_PAID_BURSTS and Config.IV_PAID_BURSTS[2] then return false end
+
+	clickedIvPopBtns[child] = true
+	local clicked = clickButtonObject(child)
+	if not clicked then
+		Act:FireServer("ivPop", tonumber(idStr))
+	end
+	state.ivPopCount += 1
+	state.lastStatus = string.format("❤️ กด x2 IV สำเร็จ (%d)", state.ivPopCount)
+	return true
+end
+
+local function scanIvPopLayer()
+	if not state.autoIv2x then return end
+	local root = Ui and Ui.root
+	local layer = root and root:FindFirstChild("IvPopLayer")
+	if not layer or not layer.Visible then return end
+	for _, child in ipairs(layer:GetChildren()) do
+		handleIvPopChild(child)
+	end
+end
+
+do
+	local root = Ui and Ui.root
+	local layer = root and root:FindFirstChild("IvPopLayer")
+	if layer then
+		table.insert(connections, layer.ChildAdded:Connect(function(ch)
+			task.defer(handleIvPopChild, ch)
+		end))
+	end
+end
+
+-- ==========================================
+-- Main Auto Tower Loop
+-- ==========================================
+loadConfig()
+refreshUi()
+_G.__BuildABallTowerBootStage = "ready"
+
+task.spawn(function()
+	while running do
+		local okLoop, errLoop = xpcall(function()
+			if state.antiAfk and (os.clock() - lastAfkPing) >= 60 then
+				pulseAntiAfk()
+			end
+
+			if state.autoIv2x then
+				scanIvPopLayer()
+			end
+
+			local floor = tonumber(player:GetAttribute("Floor")) or 1
+			local start = tonumber(player:GetAttribute("Start")) or 1
+			local lost = player:GetAttribute("Lost") == true
+			local where = player:GetAttribute("Where")
+			local elevator = tonumber(player:GetAttribute("Elevator")) or 0
+
+			-- เคลียร์สถานะบังคับเก็บเงินเมื่อกลับไปเริ่มรอบใหม่แล้ว
+			if forceCashOutRequested and start >= floor and start == 1 then
+				forceCashOutRequested = false
+			end
+
+			if state.autoTower then
+				if isFightBusy() then
+					stopAutoMove()
+					if where == "arena" then
+						currentFightingFloor = floor
+					end
+
+					local popup = FightHud and FightHud.popup
+					local aimPill = FightHud and FightHud.aimPill
+					local goBtn = FightHud and FightHud.goButton
+					local rateLbl = FightHud and FightHud.rateLabel
+					local aimHint = FightHud and FightHud.aimHint
+
+					if popup and popup.Visible then
+						local titleLbl = popup:FindFirstChild("Title")
+						local floorResultLbl = popup:FindFirstChild("Floor")
+						local titleTxt = titleLbl and titleLbl.Text or ""
+						local floorTxt = floorResultLbl and floorResultLbl.Text or ""
+						local popupKey = titleTxt .. "|" .. floorTxt .. "|" .. tostring(floor)
+						if lastHandledPopupKey ~= popupKey then
+							lastHandledPopupKey = popupKey
+							if titleTxt == "DEFEAT" then
+								state.lossCount += 1
+								local failedFloor = currentFightingFloor or floor
+								if state.floorMode == "auto" then
+									state.learnedSafeMax = math.max(1, failedFloor - 1)
+									saveConfig()
+									state.lastStatus = string.format("💥 แพ้ด่าน %d -> จำเพดานไหว %d!", failedFloor, state.learnedSafeMax)
+								else
+									state.lastStatus = string.format("💥 แพ้ด่าน %d", failedFloor)
+								end
+							else
+								state.winCount += 1
+								state.lastStatus = string.format("🏆 ชนะ %s!", floorTxt ~= "" and floorTxt or ("ด่าน " .. tostring(floor)))
+							end
+						end
+
+						if (os.clock() - lastPopupCloseAt) >= 0.45 then
+							lastPopupCloseAt = os.clock()
+							local contBtn = popup:FindFirstChild("Continue")
+							if not clickButtonObject(contBtn) then
+								pcall(function()
+									if Fight and Fight.stop then Fight.stop() end
+								end)
+								restoreCapability()
+							end
+						end
+					else
+						lastHandledPopupKey = nil
+						if aimPill and aimPill.Visible and rateLbl and type(rateLbl.Text) == "string" and rateLbl.Text:sub(1, 3) == "AIM"
+							and (not aimHint or aimHint.Text ~= "Aim locked. Waiting for the other player") then
+							if (os.clock() - lastAimGoAt) >= 1.2 then
+								lastAimGoAt = os.clock()
+								if aimHint then aimHint.Text = "Aim locked. Waiting for the other player" end
+								if goBtn then goBtn.Visible = false end
+								Act:FireServer("go", 0)
+								state.lastStatus = string.format("🎯 ยิงลูกบอลด่าน %d...", floor)
+							end
+						else
+							-- เร่งความเร็วสูงสุดที่ปลดล็อกระหว่างสู้
+							if state.autoSpeed and (os.clock() - lastSpeedSetAt) >= 0.6 and FightHud and FightHud.panel then
+								lastSpeedSetAt = os.clock()
+								local okSp, curSp, beaten = pcall(function()
+									return FightHud.getSpeed(), FightHud.getBeaten()
+								end)
+								restoreCapability()
+								if okSp and type(Config.SPEEDS) == "table" then
+									local bestSp = curSp or 1
+									local hasPass = player:GetAttribute("Pass") == true
+									for _, sp in ipairs(Config.SPEEDS) do
+										local okO, openOk = pcall(Config.speedOpen, sp, beaten, hasPass)
+										if okO and openOk and sp > bestSp then
+											bestSp = sp
+										end
+									end
+									restoreCapability()
+									if bestSp > (curSp or 1) then
+										local spBtn = FightHud.panel:FindFirstChild("Speed_" .. tostring(bestSp))
+										if not clickButtonObject(spBtn) then
+											pcall(function() FightHud.setSpeed(bestSp) end)
+											restoreCapability()
+										end
+									end
+								end
+							end
+							state.lastStatus = string.format("⚔️ กำลังสู้ด่าน %d...", floor)
+						end
+					end
+				else
+					-- นอกการต่อสู้: เดินเข้า Tower / ท้าสู้ / เก็บเงินออกที่ Pad เขียว
+					local ch = player.Character
+					local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+					local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+					if not hrp or not hum or hum.Health <= 0 then
+						stopAutoMove()
+						state.lastStatus = "⏳ รอตัวละครเกิด..."
+					elseif where == "chair" or hum.Sit then
+						stopAutoMove()
+						hum.Sit = false
+						hum.Jump = true
+						state.lastStatus = "🪑 ลุกจากเก้าอี้เพื่อไป Tower..."
+					elseif where == "arena" and not isTowerLanded() then
+						stopAutoMove()
+						state.lastStatus = string.format("⬇️ กำลังลงชั้น %d...", floor)
+					else
+						local towerModel = Workspace:FindFirstChild("Tower")
+						local lvl = towerModel and towerModel:FindFirstChild("Level_" .. math.min(floor, LAST_FLOOR))
+						if not towerModel or not lvl then
+							stopAutoMove()
+							state.lastStatus = "⏳ กำลังโหลด Tower..."
+						else
+							local effectiveMax = getEffectiveMaxFloor()
+							local hasPot = start < floor
+							local pad = lvl:FindFirstChild("Pad")
+							local padSign = pad and pad:FindFirstChild("Sign")
+							local shouldCashOut = (forceCashOutRequested and hasPot)
+								or (lost and (hasPot or start > 1))
+								or (effectiveMax ~= nil and floor > effectiveMax and (hasPot or start > 1))
+
+							if shouldCashOut and pad and pad:IsA("BasePart") and (not padSign or padSign.Enabled) then
+								setMoveGoal(hrp, pad.Position, where == "plot")
+								local dist = Vector3.new(hrp.Position.X - pad.Position.X, 0, hrp.Position.Z - pad.Position.Z).Magnitude
+								if dist <= 5.5 then
+									triggerTouch(hrp, pad)
+									forceCashOutRequested = false
+									if hasPot then
+										state.cashOutCount += 1
+									end
+								end
+								if lost then
+									state.lastStatus = string.format("💰 แพ้ด่าน %d -> วิ่งเก็บเงินออก ($%s)...", floor, formatMoney(getCurrentPotCash()))
+								elseif hasPot then
+									state.lastStatus = string.format("💰 ถึงเพดานด่าน %d -> เก็บเงิน $%s แล้ววนใหม่!", effectiveMax or floor - 1, formatMoney(getCurrentPotCash()))
+								else
+									state.lastStatus = "🚪 เดินเข้า EXIT เพื่อเริ่มฟาร์มใหม่..."
+								end
+							elseif lost and not hasPot and start == 1 then
+								stopAutoMove()
+								state.lastStatus = "⚠️ แพ้ด่าน 1 (อัปเกรดลูกบอลเพิ่มก่อนนะ!)"
+							elseif floor == 1 and start == 1 and where == "plot" and state.useElevator and elevator > 0 and (effectiveMax == nil or effectiveMax >= elevator) then
+								local elevDoor = towerModel:FindFirstChild("ElevatorDoor")
+								if elevDoor and elevDoor:IsA("BasePart") then
+									setMoveGoal(hrp, elevDoor.Position, true)
+									local dist = Vector3.new(hrp.Position.X - elevDoor.Position.X, 0, hrp.Position.Z - elevDoor.Position.Z).Magnitude
+									if dist <= 6 then
+										triggerTouch(hrp, elevDoor)
+									end
+									state.lastStatus = string.format("🛗 เดินเข้าลิฟต์ไปชั้น %d...", elevator)
+								else
+									stopAutoMove()
+								end
+							else
+								-- เดินไปจุดสู้ Spot ของด่านปัจจุบันแล้วกด FightPrompt
+								local spot = lvl:FindFirstChild("Spot")
+								local prompt = spot and spot:FindFirstChild("FightPrompt")
+								if spot and spot:IsA("BasePart") and prompt and prompt:IsA("ProximityPrompt") then
+									if prompt.Enabled then
+										-- เดินเข้ามาในโซนหน้า Spot (X=270, Z เข้าใกล้ Spot โดยเลี่ยง Pad2 ทางซ้าย)
+										local standGoal = Vector3.new(spot.Position.X, spot.Position.Y - 3, spot.Position.Z - 26)
+										if where ~= "plot" then
+											-- ถ้าอยู่บนชั้น Tower แล้ว เดินตรงมาที่ Z-26 เพื่อไม่เดินอ้อมไปเหยียบ Pad2
+											setMoveGoal(hrp, standGoal, false)
+										else
+											setMoveGoal(hrp, standGoal, true)
+										end
+
+										local distSpot = (hrp.Position - spot.Position).Magnitude
+										if distSpot <= math.min((prompt.MaxActivationDistance or 68) - 4, 48) and math.abs(hrp.Position.Y - spot.Position.Y) < 18 then
+											stopAutoMove()
+											if (os.clock() - lastPromptFireAt) >= 0.85 then
+												lastPromptFireAt = os.clock()
+												currentFightingFloor = floor
+												if fireproximityprompt then
+													pcall(fireproximityprompt, prompt)
+												end
+											end
+											state.lastStatus = string.format("⚔️ กำลังเริ่มท้าสู้ด่าน %d...", floor)
+										else
+											state.lastStatus = string.format("🏃 กำลังเดินไปท้าสู้ด่าน %d...", floor)
+										end
+									else
+										stopAutoMove()
+										state.lastStatus = string.format("⏳ รอเปิดจุดท้าสู้ด่าน %d...", floor)
+									end
+								else
+									stopAutoMove()
+									state.lastStatus = "⏳ หา Spot ด่านปัจจุบันไม่พบ..."
+								end
+							end
+						end
+					end
+				end
+			else
+				stopAutoMove()
+			end
+
+			restoreCapability()
+			if ui.main and ui.main.Visible then
+				refreshUi()
+			end
+		end, debug.traceback)
+		if not okLoop then
+			restoreCapability()
+			reportErr(errLoop)
+		end
+		task.wait(0.15)
+	end
+end)
+
+_G.__BuildABallTowerCleanup = function()
+	running = false
+	stopAutoMove()
+	pcall(function() RunService:UnbindFromRenderStep("BuildABallTowerAutoMove") end)
+	for _, conn in ipairs(connections) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(connections)
+	restoreCapability()
+	if ui.sg then
+		pcall(function() ui.sg:Destroy() end)
+	end
+end
+
+end, debug.traceback)
+
+if not okBoot then
+	_G.__BuildABallTowerLastError = tostring(errBoot)
+end
