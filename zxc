@@ -1,5 +1,5 @@
 -- ========================================================
--- 🗼 [UPD 8] Build a Ball — Auto Tower (วนฟาร์มเฉพาะด่านที่ไหว)
+-- 🗼 [UPD 8] Build a Ball — Auto Tower (วนฟาร์มเฉพาะด่านที่ไหว).
 -- ========================================================
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
